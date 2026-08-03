@@ -1,0 +1,4 @@
+node_modules
+.env
+sms_panel.db
+client/build
