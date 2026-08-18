@@ -1,10 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import API from '../utils/api';
 import toast from 'react-hot-toast';
 
 function Profile() {
-  const { user } = useAuth();
+  const { user, setUser } = useAuth();
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -15,6 +15,9 @@ function Profile() {
     setLoading(true);
     try {
       await API.post('/auth/change-password', { oldPassword, newPassword });
+      const updated = { ...user, mustChangePassword: false };
+      setUser(updated);
+      localStorage.setItem('user', JSON.stringify(updated));
       toast.success('Şifre başarıyla güncellendi');
       setOldPassword('');
       setNewPassword('');
@@ -28,6 +31,12 @@ function Profile() {
   return (
     <div>
       <h2 style={{ fontSize: '22px', fontWeight: 700, marginBottom: '24px' }}>Profil</h2>
+
+      {user?.mustChangePassword && (
+        <div className="form-hint" style={{ background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.35)', color: '#f87171', padding: '12px 16px', borderRadius: 10, marginBottom: 20 }}>
+          Güvenliğiniz için varsayılan şifrenizi değiştirmeniz gerekiyor. Lütfen aşağıdan yeni bir şifre belirleyin.
+        </div>
+      )}
 
       <div className="card profile-card">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 24 }}>

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Outlet, NavLink, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import ErrorBoundary from './ErrorBoundary';
 
 function Layout() {
   const { user, logout } = useAuth();
@@ -15,8 +16,11 @@ function Layout() {
   const navItems = [
     { to: '/', label: 'Dashboard', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
     { to: '/send', label: 'SMS Gönder', icon: '✉️' },
+    { to: '/campaigns', label: 'Kampanyalar', icon: '📣' },
     { to: '/history', label: 'Geçmiş', icon: '📋' },
     { to: '/contacts', label: 'Kişiler', icon: '👥' },
+    { to: '/opt-outs', label: 'Opt-Out', icon: '🚫' },
+    { to: '/invalid-numbers', label: 'Geçersiz Numara', icon: '📵' },
     { to: '/templates', label: 'Şablonlar', icon: '📝' },
   ];
 
@@ -77,7 +81,9 @@ function Layout() {
           </div>
         </header>
         <div className="content-area">
-          <Outlet />
+          <ErrorBoundary>
+            <Outlet />
+          </ErrorBoundary>
         </div>
       </main>
     </div>

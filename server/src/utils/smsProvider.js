@@ -4,18 +4,23 @@ const twilio = require('twilio');
 async function sendSMS(phone, message, senderId) {
   const provider = process.env.SMS_PROVIDER || 'textbelt';
 
+  let result;
   switch (provider) {
-    case 'textbelt':
-      return sendWithTextBelt(phone, message, senderId);
     case 'twilio':
-      return sendWithTwilio(phone, message, senderId);
+      result = await sendWithTwilio(phone, message, senderId);
+      break;
     case 'netgsm':
-      return sendWithNetgsm(phone, message, senderId);
+      result = await sendWithNetgsm(phone, message, senderId);
+      break;
     case 'mock':
-      return sendWithMock(phone, message, senderId);
+      result = await sendWithMock(phone, message, senderId);
+      break;
+    case 'textbelt':
     default:
-      return sendWithTextBelt(phone, message, senderId);
+      result = await sendWithTextBelt(phone, message, senderId);
+      break;
   }
+  return { provider, ...result };
 }
 
 async function sendWithTextBelt(phone, message, senderId) {
@@ -42,19 +47,37 @@ async function sendWithTextBelt(phone, message, senderId) {
         providerResponse: data
       };
     } else {
+      // Geçersiz numara / bloke hesap gibi kalıcı hatalar tekrar denemekle düzelmez
+      const permanent = PERMANENT_TEXTBELT.test(data.error || '');
       return {
         success: false,
         message: data.error || 'Bilinmeyen hata',
-        providerResponse: data
+        providerResponse: data,
+        permanent,
       };
     }
   } catch (error) {
     return {
       success: false,
-      message: `Bağlantı hatası: ${error.message}`
+      message: `Bağlantı hatası: ${error.message}`,
+      permanent: false, // geçici ağ hatası — retry mantıklı
     };
   }
 }
+
+// Textbelt hata mesajlarında kalıcılığı belirleyen desenler
+const PERMANENT_TEXTBELT = /invalid|suspended|no credit|unauthorized|blocked|not permitted|does not exist|rejected/i;
+
+// Twilio hata kodları: tekrar denemeyle düzelmeyecek kalıcı hatalar
+const TWILIO_PERMANENT_CODES = new Set([
+  21211, // geçersiz 'To' numarası
+  21610, // numara iletilemez durumda
+  30034, // gönderici izni yok
+  30035, // gönderici izni yok (bölgesel)
+  30039, // numara engelli
+  30089, // 'From' iznen verilmemiş
+  61000, // From numarası yapılandırılmamış
+]);
 
 async function sendWithTwilio(phone, message, senderId) {
   const accountSid = process.env.TWILIO_ACCOUNT_SID;
@@ -65,6 +88,7 @@ async function sendWithTwilio(phone, message, senderId) {
     return {
       success: false,
       message: 'Twilio konfigürasyonu eksik',
+      permanent: true,
     };
   }
 
@@ -86,6 +110,8 @@ async function sendWithTwilio(phone, message, senderId) {
     return {
       success: false,
       message: error.message || 'Twilio gönderim hatası',
+      providerResponse: { code: error.code || null },
+      permanent: TWILIO_PERMANENT_CODES.has(error.code),
     };
   }
 }
@@ -99,6 +125,41 @@ function sendWithMock(phone, message, senderId) {
   };
 }
 
+// Netgsm yanıt kodları: kalıcı (geçersiz numara/gönderici/duplicate) hatalar tekrar denenmez
+const PERMANENT_NETGSM = /^(40|41|42|50|51|60|61|85|90)\b/;
+
+// Geçersiz/ESKİ numara tespiti: sağlayıcı yanıtındaki kalıcı "numara yok" hataları.
+// Bunlar "kişi numarasını değiştirmiş" senaryosunu temsil eder; numara otomatik olarak
+// invalid_numbers listesine alınır (sonraki gönderimlerde atlanır).
+// textbelt: "Invalid number", "does not exist" vb.
+const INVALID_TEXTBELT = /invalid number|does not exist|no longer in service|not in service|unallocated|inactive/i;
+// Netgsm 2 blok: 40/41/42/43/44 = numara hatalı/geçersiz/bağlantı yok/pasif/operatör yok
+const INVALID_NETGSM = /^(40|41|42|43|44)\b/;
+// Twilio: 21211 geçersiz 'To', 21614 numara kullanılamaz, 30004/30011 geçersiz numara biçimi
+const INVALID_TWILIO = new Set([21211, 21614, 30004, 30011]);
+
+// Sağlayıcıdan gelen sonucun "geçersiz/eskimiş numara" kategorisinde olup olmadığını söyler.
+// result: sendSMS'ten dönen { success, message, providerResponse, permanent }.
+function isInvalidNumberError(result = {}) {
+  const provider = result.provider || 'textbelt';
+  const msg = result.message || '';
+  const response = result.providerResponse || {};
+
+  switch (provider) {
+    case 'netgsm': {
+      const code = String(response.code || '').trim();
+      return INVALID_NETGSM.test(code);
+    }
+    case 'twilio': {
+      return INVALID_TWILIO.has(Number(response.code));
+    }
+    case 'textbelt':
+    default: {
+      return INVALID_TEXTBELT.test(msg);
+    }
+  }
+}
+
 async function sendWithNetgsm(phone, message, senderId) {
   const username = process.env.NETGSM_USERNAME;
   const password = process.env.NETGSM_PASSWORD;
@@ -108,22 +169,28 @@ async function sendWithNetgsm(phone, message, senderId) {
     return {
       success: false,
       message: 'Netgsm konfigürasyonu eksik',
+      permanent: true,
     };
   }
 
   const cleanedPhone = phone.replace(/[^0-9]/g, '');
   const gsm = cleanedPhone.length === 10 ? cleanedPhone : cleanedPhone.replace(/^0/, '').replace(/^90/, '').replace(/^9/, '');
 
-  const url = 'https://api.netgsm.com.tr/sms/send/get' +
-    '?usercode=' + encodeURIComponent(username) +
-    '&password=' + encodeURIComponent(password) +
-    '&gsmno=' + encodeURIComponent(gsm) +
-    '&message=' + encodeURIComponent(message) +
-    '&msgheader=' + encodeURIComponent(header) +
-    '&dil=TR';
-
+  // POST kullanır: uzun/Unicode mesajlarda GET sorgu uzunluğu sınırına takılmayız
   try {
-    const response = await fetch(url);
+    const body = new URLSearchParams();
+    body.append('usercode', username);
+    body.append('password', password);
+    body.append('gsmno', gsm);
+    body.append('message', message);
+    body.append('msgheader', header);
+    body.append('dil', 'TR');
+
+    const response = await fetch('https://api.netgsm.com.tr/sms/send/post', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    });
     const text = await response.text();
 
     if (text.startsWith('00') || text.startsWith('01') || text.startsWith('02')) {
@@ -133,18 +200,69 @@ async function sendWithNetgsm(phone, message, senderId) {
         providerResponse: { code: text.trim() },
       };
     } else {
+      const code = text.trim();
       return {
         success: false,
-        message: 'Netgsm hata kodu: ' + text.trim(),
-        providerResponse: { code: text.trim() },
+        message: 'Netgsm hata kodu: ' + code,
+        providerResponse: { code },
+        permanent: PERMANENT_NETGSM.test(code),
       };
     }
   } catch (error) {
     return {
       success: false,
       message: 'Netgsm bağlantı hatası: ' + error.message,
+      permanent: false,
     };
   }
 }
 
-module.exports = { sendSMS };
+// Toplu numara doğrulama: sağlayıcıya sorar ve her numaranın geçerli olup olmadığını döndürür.
+// Yalnızca desteklenen sağlayıcılar gerçek doğrulama yapar; diğerleri [] döner (çağıran "unsupported" der).
+//   - mock: deterministik simülasyon (test/demo için), düzenli makul numaralar geçerlidir
+//   - netgsm: gerçek doğrulama; NETGSM_USERNAME/PASSWORD zorunlu
+async function validateNumbers(numbers, provider) {
+  const results = [];
+
+  if (provider === 'mock') {
+    for (const phone of numbers) {
+      const valid = /^905\d{9}$/.test(phone);
+      results.push({ phone, valid, error: valid ? null : 'Geçersiz numara (mock doğrulama)' });
+    }
+    return results;
+  }
+
+  if (provider === 'netgsm') {
+    const username = process.env.NETGSM_USERNAME;
+    const password = process.env.NETGSM_PASSWORD;
+    if (!username || !password) return [];
+    for (const phone of numbers) {
+      try {
+        const body = new URLSearchParams();
+        body.append('usercode', username);
+        body.append('password', password);
+        body.append('gsmno', phone.replace(/^0/, '').replace(/^90/, ''));
+        const response = await fetch('https://api.netgsm.com.tr/sms/query', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: body.toString(),
+        });
+        const text = await response.text();
+        const trimmed = text.trim();
+        results.push({
+          phone,
+          valid: trimmed.startsWith('00'),
+          error: trimmed.startsWith('00') ? null : `Netgsm doğrulama kodu: ${trimmed}`,
+        });
+      } catch (e) {
+        results.push({ phone, valid: false, error: `Doğrulama hatası: ${e.message}` });
+      }
+    }
+    return results;
+  }
+
+  // twilio / textbelt: bulk doğrulama desteği yok (ya da ücretli/ayrı) -> desteklenmiyor
+  return [];
+}
+
+module.exports = { sendSMS, isInvalidNumberError, validateNumbers };

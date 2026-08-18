@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 function Templates() {
   const [templates, setTemplates] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(false);
   const [showModal, setShowModal] = useState(false);
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
@@ -14,9 +15,11 @@ function Templates() {
   }, []);
 
   const loadTemplates = () => {
+    setLoading(true);
+    setError(false);
     API.get('/sms/templates')
       .then((res) => setTemplates(res.data))
-      .catch(() => {})
+      .catch(() => setError(true))
       .finally(() => setLoading(false));
   };
 
@@ -36,7 +39,7 @@ function Templates() {
   };
 
   const handleDelete = async (id) => {
-    if (!confirm('Bu şablonu silmek istediğinize emin misiniz?')) return;
+    if (!window.confirm('Bu şablonu silmek istediğinize emin misiniz?')) return;
     try {
       await API.delete(`/sms/templates/${id}`);
       toast.success('Şablon silindi');
@@ -58,7 +61,15 @@ function Templates() {
       </div>
 
       <div className="card">
-        {templates.length === 0 ? (
+        {loading ? (
+          <div style={{ textAlign: 'center', padding: 40 }}><div className="spinner"></div></div>
+        ) : error ? (
+          <div className="empty-state">
+            <div className="empty-state-icon">⚠️</div>
+            <p>Şablonlar yüklenemedi</p>
+            <button className="btn btn-secondary" onClick={loadTemplates} style={{ marginTop: 12 }}>Yeniden Dene</button>
+          </div>
+        ) : templates.length === 0 ? (
           <div className="empty-state">
             <div className="empty-state-icon">📝</div>
             <p>Henüz şablon eklenmemiş</p>

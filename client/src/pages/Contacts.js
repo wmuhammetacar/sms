@@ -1,23 +1,37 @@
 import React, { useState, useEffect } from 'react';
 import API from '../utils/api';
 import toast from 'react-hot-toast';
+import Pagination from '../components/Pagination';
 
 function Contacts() {
   const [contacts, setContacts] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [search, setSearch] = useState('');
+  const limit = 50;
   const [showModal, setShowModal] = useState(false);
+  const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState({ phone: '', fullname: '', group_name: '' });
   const [importText, setImportText] = useState('');
   const [showImport, setShowImport] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     loadContacts();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, search]);
 
   const loadContacts = () => {
-    API.get('/sms/contacts')
-      .then((res) => setContacts(res.data))
-      .catch(() => {})
+    setLoading(true);
+    setError(null);
+    API.get('/sms/contacts', { params: { page, limit, search } })
+      .then((res) => {
+        setContacts(res.data.contacts || []);
+        setTotal(res.data.total || 0);
+      })
+      .catch(() => setError('Kişiler yüklenemedi'))
       .finally(() => setLoading(false));
   };
 
@@ -35,6 +49,48 @@ function Contacts() {
     }
   };
 
+  const handleEdit = async (e) => {
+    e.preventDefault();
+    if (!form.phone) return toast.error('Telefon numarası zorunludur');
+    try {
+      await API.put(`/sms/contacts/${editingId}`, form);
+      toast.success('Kişi güncellendi');
+      setForm({ phone: '', fullname: '', group_name: '' });
+      setEditingId(null);
+      setShowModal(false);
+      loadContacts();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Güncelleme başarısız');
+    }
+  };
+
+  const openEdit = (c) => {
+    setEditingId(c.id);
+    setForm({ phone: c.phone, fullname: c.fullname || '', group_name: c.group_name || '' });
+    setShowModal(true);
+  };
+
+  const handleExport = async () => {
+    setExporting(true);
+    try {
+      const rows = await API.get('/sms/contacts/select');
+      const esc = (v) => `"${(v || '').replace(/"/g, '""')}"`;
+      const csv = ['"phone","fullname","group_name"', ...rows.data.map((r) => [esc(r.phone), esc(r.fullname), esc(r.group_name)].join(','))].join('\n');
+      const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `kisiler-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast.success(`${rows.data.length} kişi dışa aktarıldı`);
+    } catch (err) {
+      toast.error('Dışa aktarma başarısız');
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const handleDelete = async (id) => {
     if (!window.confirm('Bu kişiyi silmek istediğinize emin misiniz?')) return;
     try {
@@ -46,26 +102,61 @@ function Contacts() {
     }
   };
 
-  const handleImport = async () => {
-    const lines = importText.split('\n').filter((l) => l.trim());
-    let count = 0;
-    for (const line of lines) {
-      const parts = line.split(',').map((p) => p.trim());
-      if (parts[0]) {
-        try {
-          await API.post('/sms/contacts', {
-            phone: parts[0],
-            fullname: parts[1] || '',
-            group_name: parts[2] || '',
-          });
-          count++;
-        } catch (e) {}
+  // Metni satırlara böler, her satırda ayracı (virgül, noktalı virgül veya tab) otomatik algılar.
+  const parseContactText = (text) => {
+    const out = [];
+    for (const rawLine of text.split('\n')) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const delimiter = line.includes('\t') ? '\t' : line.includes(';') ? ';' : ',';
+      const parts = line.split(delimiter).map((p) => p.trim());
+      if (parts[0]) out.push({ phone: parts[0], fullname: parts[1] || '', group_name: parts[2] || 'Genel' });
+    }
+    return out;
+  };
+
+  // vCard (.vcf) içeriğinden isim (FN) ve telefon (TEL) çıkarır.
+  const parseVCard = (text) => {
+    const out = [];
+    const cards = text.split(/END:VCARD/i);
+    for (const card of cards) {
+      const nameMatch = card.match(/FN[^:]*:(.+)/i);
+      const telMatch = card.match(/TEL[^:]*:(.+)/i);
+      if (telMatch) {
+        out.push({ phone: telMatch[1].trim(), fullname: nameMatch ? nameMatch[1].trim() : '', group_name: 'Genel' });
       }
     }
-    toast.success(`${count} kişi içe aktarıldı`);
-    setShowImport(false);
-    setImportText('');
-    loadContacts();
+    return out;
+  };
+
+  const sendBulk = async (list) => {
+    if (list.length === 0) return toast.error('İçe aktarılacak geçerli kişi bulunamadı');
+    try {
+      const res = await API.post('/sms/contacts/bulk', { contacts: list });
+      toast.success(res.data.message);
+      setShowImport(false);
+      setImportText('');
+      loadContacts();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'İçe aktarma başarısız');
+    }
+  };
+
+  const handleImport = () => sendBulk(parseContactText(importText));
+
+  const handleFile = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const text = ev.target.result;
+      const list = /\.vcf$/i.test(file.name) || /BEGIN:VCARD/i.test(text)
+        ? parseVCard(text)
+        : parseContactText(text);
+      sendBulk(list);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
   };
 
   const groupedContacts = contacts.reduce((groups, contact) => {
@@ -80,10 +171,20 @@ function Contacts() {
   return (
     <div>
       <div className="card-header" style={{ padding: 0, marginBottom: 20 }}>
-        <h2 style={{ fontSize: '22px', fontWeight: 700 }}>Kişiler ({contacts.length})</h2>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <h2 style={{ fontSize: '22px', fontWeight: 700 }}>Kişiler ({contacts.length} / {total} gösteriliyor)</h2>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <input
+            className="form-input"
+            style={{ width: 200 }}
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+            placeholder="Telefon veya isim ara..."
+          />
           <button className="btn btn-secondary btn-sm" onClick={() => setShowImport(true)}>
             📥 İçe Aktar
+          </button>
+          <button className="btn btn-secondary btn-sm" onClick={handleExport} disabled={exporting}>
+            {exporting ? '⏳' : '📤 Dışa Aktar'}
           </button>
           <button className="btn btn-primary btn-sm" onClick={() => setShowModal(true)}>
             + Kişi Ekle
@@ -92,7 +193,13 @@ function Contacts() {
       </div>
 
       <div className="card">
-        {contacts.length === 0 ? (
+        {error ? (
+          <div className="empty-state">
+            <div className="empty-state-icon">⚠️</div>
+            <p>{error}</p>
+            <button className="btn btn-secondary" onClick={loadContacts} style={{ marginTop: 12 }}>Yeniden Dene</button>
+          </div>
+        ) : contacts.length === 0 ? (
           <div className="empty-state">
             <div className="empty-state-icon">👥</div>
             <p>Henüz kişi eklenmemiş</p>
@@ -113,9 +220,14 @@ function Contacts() {
                     <strong>{c.fullname || c.phone}</strong>
                     <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{c.phone}</div>
                   </div>
-                  <button className="btn btn-danger btn-sm" onClick={() => handleDelete(c.id)}>
-                    Sil
-                  </button>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button className="btn btn-secondary btn-sm" onClick={() => openEdit(c)}>
+                      Düzenle
+                    </button>
+                    <button className="btn btn-danger btn-sm" onClick={() => handleDelete(c.id)}>
+                      Sil
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -123,11 +235,13 @@ function Contacts() {
         )}
       </div>
 
+      <Pagination page={page} total={total} limit={limit} onChange={setPage} />
+
       {showModal && (
-        <div className="modal-overlay" onClick={() => setShowModal(false)}>
+        <div className="modal-overlay" onClick={() => { setShowModal(false); setEditingId(null); }}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3 className="modal-title">Yeni Kişi Ekle</h3>
-            <form onSubmit={handleAdd}>
+            <h3 className="modal-title">{editingId ? 'Kişiyi Düzenle' : 'Yeni Kişi Ekle'}</h3>
+            <form onSubmit={editingId ? handleEdit : handleAdd}>
               <div className="form-group">
                 <label className="form-label">Telefon Numarası *</label>
                 <input className="form-input" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} required placeholder="+905XXXXXXXXX" />
@@ -141,8 +255,8 @@ function Contacts() {
                 <input className="form-input" value={form.group_name} onChange={(e) => setForm({ ...form, group_name: e.target.value })} placeholder="Genel" />
               </div>
               <div className="modal-actions">
-                <button type="button" className="btn btn-secondary" onClick={() => setShowModal(false)}>İptal</button>
-                <button type="submit" className="btn btn-primary">Ekle</button>
+                <button type="button" className="btn btn-secondary" onClick={() => { setShowModal(false); setEditingId(null); }}>İptal</button>
+                <button type="submit" className="btn btn-primary">{editingId ? 'Kaydet' : 'Ekle'}</button>
               </div>
             </form>
           </div>
@@ -153,19 +267,29 @@ function Contacts() {
         <div className="modal-overlay" onClick={() => setShowImport(false)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3 className="modal-title">Toplu İçe Aktar</h3>
-            <p style={{ color: 'var(--text-secondary)', fontSize: 13, marginBottom: 12 }}>
-              Her satıra bir kişi: telefon,isim,grup
-            </p>
-            <textarea
-              className="form-textarea"
-              value={importText}
-              onChange={(e) => setImportText(e.target.value)}
-              placeholder={'+905301234567,Ahmet,İş\n+905302345678,Mehmet,Arkadaşlar'}
-              rows={8}
-            />
+            <div style={{ marginBottom: 16 }}>
+              <label className="form-label">Dosyadan (CSV / vCard .vcf)</label>
+              <input type="file" accept=".csv,.txt,.vcf,text/csv,text/vcard" onChange={handleFile} className="form-input" />
+              <p style={{ color: 'var(--text-secondary)', fontSize: 12, marginTop: 4 }}>
+                Excel'den CSV olarak kaydedip yükleyin veya telefon rehberi .vcf dosyası seçin.
+              </p>
+            </div>
+            <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+              <label className="form-label">Veya yapıştırın</label>
+              <p style={{ color: 'var(--text-secondary)', fontSize: 12, marginBottom: 8 }}>
+                Her satıra bir kişi: telefon, isim, grup (virgül, noktalı virgül veya tab ile ayrılabilir)
+              </p>
+              <textarea
+                className="form-textarea"
+                value={importText}
+                onChange={(e) => setImportText(e.target.value)}
+                placeholder={'05301234567,Ahmet Yılmaz,Müşteriler\n05302345678;Mehmet Kaya;Bayiler'}
+                rows={6}
+              />
+            </div>
             <div className="modal-actions">
               <button className="btn btn-secondary" onClick={() => setShowImport(false)}>İptal</button>
-              <button className="btn btn-primary" onClick={handleImport}>İçe Aktar</button>
+              <button className="btn btn-primary" onClick={handleImport}>Yapıştırılanı İçe Aktar</button>
             </div>
           </div>
         </div>

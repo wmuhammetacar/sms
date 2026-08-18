@@ -2,17 +2,27 @@ import React, { useState, useEffect } from 'react';
 import API from '../utils/api';
 import toast from 'react-hot-toast';
 
+const PROVIDER_LABELS = {
+  netgsm: 'Netgsm',
+  twilio: 'Twilio',
+  textbelt: 'Textbelt',
+  mock: 'Mock (test — gerçek SMS göndermez)',
+};
+
 function Settings() {
-  const [settings, setSettings] = useState([]);
   const [loading, setLoading] = useState(true);
   const [smsPerCredit, setSmsPerCredit] = useState('1');
+  const [provider, setProvider] = useState(null);
 
   useEffect(() => {
-    API.get('/sms/settings')
-      .then((res) => {
-        setSettings(res.data);
-        const sms = res.data.find((s) => s.key === 'sms_per_credit');
+    Promise.all([
+      API.get('/sms/settings'),
+      API.get('/sms/provider').catch(() => ({ data: null })),
+    ])
+      .then(([settingsRes, providerRes]) => {
+        const sms = settingsRes.data.find((s) => s.key === 'sms_per_credit');
         if (sms) setSmsPerCredit(sms.value);
+        setProvider(providerRes.data);
       })
       .finally(() => setLoading(false));
   }, []);
@@ -32,6 +42,30 @@ function Settings() {
   return (
     <div>
       <h2 style={{ fontSize: '22px', fontWeight: 700, marginBottom: '24px' }}>Sistem Ayarları</h2>
+
+      {provider && (
+        <div className="card" style={{ maxWidth: 500, marginBottom: 20 }}>
+          <div className="card-header">
+            <h3 className="card-title">SMS Sağlayıcısı</h3>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div>
+              <div style={{ fontSize: 16, fontWeight: 600 }}>{PROVIDER_LABELS[provider.active] || provider.active}</div>
+              <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                Aktif sağlayıcı ve kimlik bilgileri sunucudaki .env dosyasından yönetilir.
+              </div>
+            </div>
+            <span className={`badge ${provider.configured ? 'badge-success' : 'badge-danger'}`}>
+              {provider.configured ? 'Yapılandırılmış' : 'Eksik yapılandırma'}
+            </span>
+          </div>
+          {!provider.configured && provider.active !== 'mock' && (
+            <div className="form-hint" style={{ marginTop: 12, color: 'var(--red, #ef4444)' }}>
+              Bu sağlayıcının kimlik bilgileri eksik. Gerçek SMS gönderimi için .env dosyasını tamamlayın.
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="card" style={{ maxWidth: 500 }}>
         <form onSubmit={handleSave}>

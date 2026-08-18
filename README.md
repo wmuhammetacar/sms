@@ -1,0 +1,125 @@
+# SMS Panel
+
+Netgsm, Twilio ve Textbelt destekli, çok kullanıcılı toplu SMS yönetim paneli. Kredi bazlı bakiye, kampanya raporlama, KVKK opt-out yönetimi, kişi rehberi ve şablon sistemi içerir.
+
+- **Backend:** Node.js + Express + better-sqlite3 (kurulum gerektirmeyen dosya tabanlı veritabanı)
+- **Frontend:** React 18 (Create React App)
+
+---
+
+## Özellikler
+
+- 🔐 JWT tabanlı kimlik doğrulama, admin/kullanıcı rolleri
+- 💰 Kredi bazlı bakiye sistemi, işlem geçmişi, admin bakiye yükleme
+- ✉️ Toplu SMS gönderimi — segment/kredi hesabı (Türkçe/Unicode duyarlı)
+- 🎯 Mesaj kişiselleştirme: `{ad}`, `{adsoyad}`, `{telefon}`
+- 📣 Kampanya kaydı ve raporlama
+- 🚫 KVKK opt-out (SMS almak istemeyenler) — gönderimde otomatik filtreleme
+- 👥 Kişi rehberi + CSV / vCard (.vcf) içe aktarma, numara normalizasyonu ve tekilleştirme
+- 📊 Dashboard: 14 günlük trend grafiği, sağlayıcı dağılımı
+- 📋 SMS geçmişi filtreleme + CSV dışa aktarma (Excel-Türkçe uyumlu)
+- 📝 SMS şablonları
+- 👤 Admin: kullanıcı oluşturma/düzenleme, şifre sıfırlama, aktif/pasif, silme
+- 🛡️ Rate limiting (brute-force koruması), merkezi hata yönetimi, input validasyonu
+
+---
+
+## Kurulum
+
+Gereksinim: Node.js 18+ (better-sqlite3 native derleme için build araçları gerekebilir).
+
+```bash
+# 1) Bağımlılıkları kur (kök + client)
+npm run install-all
+
+# 2) Ortam değişkenlerini ayarla
+cp server/.env.example server/.env
+# server/.env dosyasını düzenleyin — en azından JWT_SECRET üretin:
+#   JWT_SECRET=$(openssl rand -hex 32)
+
+# 3) Geliştirme modunda çalıştır (backend + frontend birlikte)
+npm run dev
+```
+
+- Backend: http://localhost:5001
+- Frontend (geliştirme): http://localhost:3000 (API'ye proxy ile bağlanır)
+
+İlk çalıştırmada `server/.env` içindeki `ADMIN_USERNAME` / `ADMIN_PASSWORD` ile admin oluşturulur. Tanımlı değilse varsayılan **admin / admin123** kullanılır — ilk girişten sonra Profil'den değiştirin.
+
+---
+
+## Ortam Değişkenleri
+
+| Değişken | Açıklama |
+|---|---|
+| `PORT` | Sunucu portu (varsayılan 5001) |
+| `NODE_ENV` | `production` iken client/build servis edilir ve JWT_SECRET zorunlu olur |
+| `JWT_SECRET` | Token imzalama anahtarı — **production'da zorunlu** |
+| `CORS_ORIGIN` | İzin verilen origin'ler (virgülle ayrılmış); boşsa hepsine açık |
+| `ALLOW_PUBLIC_REGISTER` | `true` ise Login ekranında kayıt açık olur |
+| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | İlk admin hesabı (sadece ilk kurulumda) |
+| `SMS_PROVIDER` | `netgsm` \| `twilio` \| `textbelt` \| `mock` |
+| `TEXTBELT_API_KEY` | Textbelt anahtarı |
+| `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM_NUMBER` | Twilio bilgileri |
+| `NETGSM_USERNAME` / `NETGSM_PASSWORD` / `NETGSM_HEADER` | Netgsm bilgileri |
+
+> `mock` sağlayıcı gerçek SMS göndermez; gönderimi konsola yazar. Test/demo için idealdir.
+
+---
+
+## Üretime Alma (Production)
+
+```bash
+# 1) Frontend'i derle
+npm run build
+
+# 2) Ortamı ayarla
+export NODE_ENV=production
+# server/.env içinde JWT_SECRET ve gerçek SMS sağlayıcı bilgilerini doldurun
+
+# 3) Sunucuyu başlat (client/build otomatik servis edilir)
+npm run server
+```
+
+Tavsiyeler:
+- Süreç yöneticisi kullanın (ör. `pm2 start server/src/index.js --name sms-panel`).
+- Önüne HTTPS sonlandıran bir ters proxy (nginx) koyun; `trust proxy` etkin.
+- `CORS_ORIGIN` değerini kendi alan adınızla sınırlayın.
+- `server/sms_panel.db` dosyasını düzenli yedekleyin.
+
+---
+
+## Proje Yapısı
+
+```
+server/src
+├── index.js              # Express uygulaması, middleware, graceful shutdown
+├── models/db.js          # better-sqlite3 şema + sorgu yardımcıları + transaction
+├── middleware/
+│   ├── auth.js           # JWT doğrulama + admin kontrolü
+│   └── error.js          # asyncHandler, ApiError, 404 & merkezi hata yönetimi
+├── routes/
+│   ├── auth.js           # login, register (opsiyonel), şifre değiştirme
+│   ├── sms.js            # gönderim, geçmiş, kampanya, rehber, opt-out, ayarlar
+│   └── users.js          # admin kullanıcı yönetimi
+└── utils/
+    ├── smsProvider.js    # sağlayıcı entegrasyonları
+    ├── smsMeta.js        # segment / kodlama (GSM7 vs UCS-2) hesabı
+    ├── phone.js          # numara normalizasyonu + mesaj kişiselleştirme
+    └── validate.js       # input validasyonu + güvenli sayfalama
+
+client/src
+├── pages/                # Dashboard, SendSMS, History, Campaigns, Contacts,
+│                         #   OptOuts, Templates, Users, Settings, Profile, Login
+├── components/Layout.js  # kenar menü + üst bar
+├── context/AuthContext.js
+└── utils/                # api (axios), smsMeta (istemci tarafı sayaç)
+```
+
+---
+
+## Notlar
+
+- Veritabanı ilk çalıştırmada otomatik oluşturulur; ayrı bir migration adımı yoktur.
+- Numaralar `905XXXXXXXXX` biçimine normalize edilir; rehber ve opt-out eşleştirmesi bu biçim üzerinden yapılır.
+- KVKK/İYS: Ticari SMS gönderiminde alıcı rızası ve opt-out yönetimi yasal sorumluluğunuzdadır. Opt-out listesi bu yükümlülüğü kolaylaştırır ancak İYS entegrasyonu ayrıca gereklidir.

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
+import API from '../utils/api';
 
 function Login() {
   const [username, setUsername] = useState('');
@@ -9,8 +10,15 @@ function Login() {
   const [isRegister, setIsRegister] = useState(false);
   const [fullname, setFullname] = useState('');
   const [email, setEmail] = useState('');
+  const [publicRegister, setPublicRegister] = useState(false);
   const { login, register } = useAuth();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    API.get('/auth/config')
+      .then((res) => setPublicRegister(!!res.data.publicRegister))
+      .catch(() => setPublicRegister(false));
+  }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -76,9 +84,11 @@ function Login() {
           </button>
         </form>
 
-        <p style={styles.toggle} onClick={() => setIsRegister(!isRegister)}>
-          {isRegister ? 'Zaten hesabın var mı? Giriş yap' : 'Hesabın yok mu? Kayıt ol'}
-        </p>
+        {publicRegister && (
+          <p style={styles.toggle} onClick={() => setIsRegister(!isRegister)}>
+            {isRegister ? 'Zaten hesabın var mı? Giriş yap' : 'Hesabın yok mu? Kayıt ol'}
+          </p>
+        )}
       </div>
     </div>
   );
