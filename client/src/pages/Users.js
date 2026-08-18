@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import API from '../utils/api';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
+import Icon from '../components/Icon';
 
 const emptyForm = { username: '', password: '', fullname: '', email: '', role: 'user', balance: '0' };
 
@@ -121,9 +122,11 @@ function Users() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24, gap: 12, flexWrap: 'wrap' }}>
-        <h2 style={{ fontSize: '22px', fontWeight: 700 }}>Kullanıcı Yönetimi</h2>
-        <div style={{ display: 'flex', gap: 8 }}>
+      <div className="page-header">
+        <div>
+          <h2 className="page-title">Kullanıcı Yönetimi</h2>
+        </div>
+        <div className="header-actions">
           <input
             className="form-input"
             style={{ width: 220 }}
@@ -131,7 +134,9 @@ function Users() {
             onChange={(e) => { setSearch(e.target.value); setPage(1); }}
             placeholder="Kullanıcı ara..."
           />
-          <button className="btn btn-primary" onClick={() => { setCreateForm(emptyForm); setShowCreate(true); }}>+ Kullanıcı Ekle</button>
+          <button className="btn btn-primary" onClick={() => { setCreateForm(emptyForm); setShowCreate(true); }}>
+            <Icon name="plus" size={15} /> Kullanıcı Ekle
+          </button>
         </div>
       </div>
 

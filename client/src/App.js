@@ -45,7 +45,22 @@ function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <Toaster position="top-right" toastOptions={{ style: { background: '#1e1e2e', color: '#fff', borderRadius: '10px' } }} />
+        <Toaster
+          position="top-right"
+          toastOptions={{
+            style: {
+              background: '#ffffff',
+              color: '#12233f',
+              border: '1px solid #e2e9f2',
+              borderRadius: '10px',
+              boxShadow: '0 2px 12px rgba(18,35,63,0.12)',
+              fontSize: '14px',
+              padding: '12px 16px',
+            },
+            success: { iconTheme: { primary: '#15803d', secondary: '#ffffff' } },
+            error: { iconTheme: { primary: '#ca2b2f', secondary: '#ffffff' } },
+          }}
+        />
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route path="/" element={<PrivateRoute><Layout /></PrivateRoute>}>

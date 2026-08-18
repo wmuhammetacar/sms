@@ -38,14 +38,19 @@ function Login() {
   };
 
   return (
-    <div style={styles.container}>
-      <div style={styles.card}>
-        <div style={styles.logo}>SMS PANEL</div>
-        <p style={styles.subtitle}>{isRegister ? 'Yeni hesap oluştur' : 'Hesabına giriş yap'}</p>
+    <div className="auth-container">
+      <div className="auth-card">
+        <div className="auth-brand">
+          <div className="auth-logo">
+            <span className="auth-logo-mark">S</span>
+            SMS PANEL
+          </div>
+        </div>
+        <p className="auth-subtitle">{isRegister ? 'Yeni hesap oluştur' : 'Hesabına giriş yap'}</p>
 
-        <form onSubmit={handleSubmit} style={styles.form}>
+        <form onSubmit={handleSubmit} className="auth-form">
           <input
-            style={styles.input}
+            className="form-input"
             type="text"
             placeholder="Kullanıcı adı"
             value={username}
@@ -55,7 +60,7 @@ function Login() {
           {isRegister && (
             <>
               <input
-                style={styles.input}
+                className="form-input"
                 type="text"
                 placeholder="Ad Soyad"
                 value={fullname}
@@ -63,7 +68,7 @@ function Login() {
                 required
               />
               <input
-                style={styles.input}
+                className="form-input"
                 type="email"
                 placeholder="E-posta (opsiyonel)"
                 value={email}
@@ -72,20 +77,20 @@ function Login() {
             </>
           )}
           <input
-            style={styles.input}
+            className="form-input"
             type="password"
             placeholder="Şifre"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
           />
-          <button style={styles.button} type="submit">
+          <button className="btn btn-primary btn-block auth-submit" type="submit">
             {isRegister ? 'Kayıt Ol' : 'Giriş Yap'}
           </button>
         </form>
 
         {publicRegister && (
-          <p style={styles.toggle} onClick={() => setIsRegister(!isRegister)}>
+          <p className="auth-footer" onClick={() => setIsRegister(!isRegister)}>
             {isRegister ? 'Zaten hesabın var mı? Giriş yap' : 'Hesabın yok mu? Kayıt ol'}
           </p>
         )}
@@ -93,75 +98,5 @@ function Login() {
     </div>
   );
 }
-
-const styles = {
-  container: {
-    display: 'flex',
-    justifyContent: 'center',
-    alignItems: 'center',
-    minHeight: '100vh',
-    background: 'linear-gradient(135deg, #0f0c29, #302b63, #24243e)',
-    padding: '20px',
-  },
-  card: {
-    background: 'rgba(255,255,255,0.05)',
-    backdropFilter: 'blur(20px)',
-    borderRadius: '16px',
-    padding: '40px',
-    width: '100%',
-    maxWidth: '420px',
-    boxShadow: '0 20px 60px rgba(0,0,0,0.3)',
-    border: '1px solid rgba(255,255,255,0.1)',
-  },
-  logo: {
-    fontSize: '28px',
-    fontWeight: '800',
-    color: '#fff',
-    textAlign: 'center',
-    letterSpacing: '4px',
-    marginBottom: '8px',
-  },
-  subtitle: {
-    color: 'rgba(255,255,255,0.6)',
-    textAlign: 'center',
-    fontSize: '14px',
-    marginBottom: '32px',
-  },
-  form: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '14px',
-  },
-  input: {
-    padding: '14px 16px',
-    borderRadius: '10px',
-    border: '1px solid rgba(255,255,255,0.15)',
-    background: 'rgba(255,255,255,0.06)',
-    color: '#fff',
-    fontSize: '15px',
-    outline: 'none',
-    transition: 'border 0.2s',
-  },
-  button: {
-    padding: '14px',
-    borderRadius: '10px',
-    border: 'none',
-    background: 'linear-gradient(135deg, #667eea, #764ba2)',
-    color: '#fff',
-    fontSize: '16px',
-    fontWeight: '600',
-    cursor: 'pointer',
-    transition: 'transform 0.2s, box-shadow 0.2s',
-    marginTop: '8px',
-  },
-  toggle: {
-    color: 'rgba(255,255,255,0.5)',
-    textAlign: 'center',
-    marginTop: '20px',
-    fontSize: '13px',
-    cursor: 'pointer',
-    textDecoration: 'underline',
-  },
-};
 
 export default Login;

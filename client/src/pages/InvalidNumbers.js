@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import API from '../utils/api';
 import toast from 'react-hot-toast';
 import Pagination from '../components/Pagination';
+import Icon from '../components/Icon';
 
 const REASON_LABELS = {
   otomatik_tespit: 'Otomatik (gönderim hatası)',
@@ -102,18 +103,15 @@ function InvalidNumbers() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', marginBottom: 8 }}>
+      <div className="page-header">
         <div>
-          <h2 style={{ fontSize: '22px', fontWeight: 700 }}>
-            Geçersiz/Eski Numaralar{' '}
-            <span style={{ fontSize: 14, fontWeight: 400, color: 'var(--text-secondary)' }}>({list.length} / {total} gösteriliyor)</span>
-          </h2>
-          <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginTop: 4 }}>
+          <h2 className="page-title">Geçersiz/Eski Numaralar <span className="page-title-count">({list.length} / {total} gösteriliyor)</span></h2>
+          <p className="page-sub">
             Gönderimde sağlayıcının "geçersiz numara" döndürdüğü numaralar otomatik buraya eklenir
             (kişi numarasını değiştirdi / hat pasif oldu). Bu listeye gönderim yapılmaz.
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <div className="header-actions">
           <input
             className="form-input"
             style={{ width: 200 }}
@@ -122,10 +120,10 @@ function InvalidNumbers() {
             placeholder="Numara ara..."
           />
           <button className="btn btn-secondary btn-sm" onClick={() => setShowBulk((v) => !v)}>
-            📥 Toplu Ekle
+            <Icon name="upload" size={14} /> Toplu Ekle
           </button>
           <button className="btn btn-secondary btn-sm" onClick={handleValidate} disabled={validating}>
-            {validating ? '⏳ Doğrulanıyor...' : '🔄 Rehberi Doğrula'}
+            <Icon name="refresh" size={14} /> {validating ? 'Doğrulanıyor...' : 'Rehberi Doğrula'}
           </button>
         </div>
       </div>
@@ -141,12 +139,12 @@ function InvalidNumbers() {
 
         {showBulk && (
           <div style={{ borderTop: '1px solid var(--border)', marginTop: 12, paddingTop: 12 }}>
-            <label className="form-label">Yapıştırın (her satırda/ağrıayırdığında bir numara)</label>
+            <label className="form-label">Yapıştırın (her satırda veya ayraçla ayrılmış bir numara)</label>
             <textarea
               className="form-textarea"
               value={bulkText}
               onChange={(e) => setBulkText(e.target.value)}
-              placeholder={'05301234567\n05302345678;0543x'}
+              placeholder={'05301234567\n05302345678;05436789012'}
               rows={4}
             />
             <button className="btn btn-primary" onClick={handleBulk} style={{ marginTop: 8 }}>Toplu Ekle</button>
@@ -157,13 +155,13 @@ function InvalidNumbers() {
       <div className="card">
         {error ? (
           <div className="empty-state">
-            <div className="empty-state-icon">⚠️</div>
+            <div className="empty-state-icon"><Icon name="alert" /></div>
             <p>{error}</p>
             <button className="btn btn-secondary" onClick={load} style={{ marginTop: 12 }}>Yeniden Dene</button>
           </div>
         ) : list.length === 0 ? (
           <div className="empty-state">
-            <div className="empty-state-icon">✅</div>
+            <div className="empty-state-icon"><Icon name="check" /></div>
             <p>Geçersiz numara listesi boş</p>
           </div>
         ) : (

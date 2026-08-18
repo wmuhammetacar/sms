@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import API from '../utils/api';
 import Pagination from '../components/Pagination';
+import Icon from '../components/Icon';
 
 const STATUS_LABELS = {
   queued: 'Sırada',
@@ -59,7 +60,7 @@ function CampaignDetail() {
     return (
       <div className="card" style={{ marginTop: 20 }}>
         <div className="empty-state">
-          <div className="empty-state-icon">⚠️</div>
+          <div className="empty-state-icon"><Icon name="alert" /></div>
           <p>{error}</p>
           <button className="btn btn-secondary" onClick={() => load(false)} style={{ marginTop: 12 }}>Yeniden Dene</button>
         </div>
@@ -71,11 +72,15 @@ function CampaignDetail() {
 
   return (
     <div>
-      <div className="card-header" style={{ padding: 0, marginBottom: 20 }}>
-        <h2 style={{ fontSize: '22px', fontWeight: 700 }}>
-          {campaign.title || '(başlıksız kampanya)'}
-        </h2>
-        <button className="btn btn-secondary btn-sm" onClick={() => navigate('/campaigns')}>← Kampanyalar</button>
+      <div className="page-header">
+        <div>
+          <h2 className="page-title">
+            {campaign.title || '(başlıksız kampanya)'}
+          </h2>
+        </div>
+        <button className="btn btn-secondary btn-sm" onClick={() => navigate('/campaigns')}>
+          <Icon name="chevron-left" size={14} /> Kampanyalar
+        </button>
       </div>
 
       <div className="card" style={{ marginBottom: 20 }}>
@@ -92,11 +97,11 @@ function CampaignDetail() {
           </div>
           <div>
             <div className="stat-label">Başarılı</div>
-            <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--green, #22c55e)' }}>{campaign.sent_count}</div>
+            <div className="text-success" style={{ fontSize: 18, fontWeight: 700 }}>{campaign.sent_count}</div>
           </div>
           <div>
             <div className="stat-label">Başarısız</div>
-            <div style={{ fontSize: 18, fontWeight: 700, color: 'var(--red, #ef4444)' }}>{campaign.failed_count}</div>
+            <div className="text-danger" style={{ fontSize: 18, fontWeight: 700 }}>{campaign.failed_count}</div>
           </div>
           <div>
             <div className="stat-label">Kredi</div>
@@ -123,7 +128,7 @@ function CampaignDetail() {
         </div>
         {recipients.length === 0 ? (
           <div className="empty-state">
-            <div className="empty-state-icon">📞</div>
+            <div className="empty-state-icon"><Icon name="contacts" /></div>
             <p>Bu kampanyada alıcı bulunmuyor</p>
           </div>
         ) : (

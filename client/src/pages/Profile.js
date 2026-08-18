@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import API from '../utils/api';
 import toast from 'react-hot-toast';
+import Icon from '../components/Icon';
 
 function Profile() {
   const { user, setUser } = useAuth();
@@ -30,11 +31,16 @@ function Profile() {
 
   return (
     <div>
-      <h2 style={{ fontSize: '22px', fontWeight: 700, marginBottom: '24px' }}>Profil</h2>
+      <div className="page-header">
+        <div>
+          <h2 className="page-title">Profil</h2>
+        </div>
+      </div>
 
       {user?.mustChangePassword && (
-        <div className="form-hint" style={{ background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.35)', color: '#f87171', padding: '12px 16px', borderRadius: 10, marginBottom: 20 }}>
-          Güvenliğiniz için varsayılan şifrenizi değiştirmeniz gerekiyor. Lütfen aşağıdan yeni bir şifre belirleyin.
+        <div className="alert alert-danger" style={{ marginBottom: 20 }}>
+          <span className="alert-icon"><Icon name="alert" /></span>
+          <span>Güvenliğiniz için varsayılan şifrenizi değiştirmeniz gerekiyor. Lütfen aşağıdan yeni bir şifre belirleyin.</span>
         </div>
       )}
 

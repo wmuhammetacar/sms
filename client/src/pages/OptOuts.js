@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import API from '../utils/api';
 import toast from 'react-hot-toast';
 import Pagination from '../components/Pagination';
+import Icon from '../components/Icon';
 
 function OptOuts() {
   const [list, setList] = useState([]);
@@ -57,12 +58,12 @@ function OptOuts() {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap', marginBottom: 8 }}>
+      <div className="page-header">
         <div>
-          <h2 style={{ fontSize: '22px', fontWeight: 700 }}>Opt-Out Listesi (KVKK) <span style={{ fontSize: 14, fontWeight: 400, color: 'var(--text-secondary)' }}>({list.length} / {total} gösteriliyor)</span></h2>
-          <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginTop: 4 }}>
-            Buradaki numaralara SMS gönderilmez. Gönderim yaptığınızda bu numaralar otomatik olarak filtrelenir.
-            KVKK/İYS uyumu için SMS almak istemeyen kişileri buraya ekleyin.
+          <h2 className="page-title">Opt-Out Listesi (KVKK) <span className="page-title-count">({list.length} / {total} gösteriliyor)</span></h2>
+          <p className="page-sub">
+            Buradaki numaralara SMS gönderilmez; gönderim yaptığınızda bu numaralar otomatik filtrelenir.
+            SMS almak istemeyen kişileri KVKK/İYS uyumu için buraya ekleyin.
           </p>
         </div>
         <input
@@ -91,13 +92,13 @@ function OptOuts() {
       <div className="card">
         {error ? (
           <div className="empty-state">
-            <div className="empty-state-icon">⚠️</div>
+            <div className="empty-state-icon"><Icon name="alert" /></div>
             <p>{error}</p>
             <button className="btn btn-secondary" onClick={load} style={{ marginTop: 12 }}>Yeniden Dene</button>
           </div>
         ) : list.length === 0 ? (
           <div className="empty-state">
-            <div className="empty-state-icon">🚫</div>
+            <div className="empty-state-icon"><Icon name="ban" /></div>
             <p>Opt-out listesi boş</p>
           </div>
         ) : (

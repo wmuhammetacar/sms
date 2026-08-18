@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import API from '../utils/api';
 import toast from 'react-hot-toast';
 import Pagination from '../components/Pagination';
+import Icon from '../components/Icon';
 
 function Contacts() {
   const [contacts, setContacts] = useState([]);
@@ -170,9 +171,11 @@ function Contacts() {
 
   return (
     <div>
-      <div className="card-header" style={{ padding: 0, marginBottom: 20 }}>
-        <h2 style={{ fontSize: '22px', fontWeight: 700 }}>Kişiler ({contacts.length} / {total} gösteriliyor)</h2>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+      <div className="page-header">
+        <div>
+          <h2 className="page-title">Kişiler <span className="page-title-count">({contacts.length} / {total} gösteriliyor)</span></h2>
+        </div>
+        <div className="header-actions">
           <input
             className="form-input"
             style={{ width: 200 }}
@@ -181,13 +184,13 @@ function Contacts() {
             placeholder="Telefon veya isim ara..."
           />
           <button className="btn btn-secondary btn-sm" onClick={() => setShowImport(true)}>
-            📥 İçe Aktar
+            <Icon name="upload" size={14} /> İçe Aktar
           </button>
           <button className="btn btn-secondary btn-sm" onClick={handleExport} disabled={exporting}>
-            {exporting ? '⏳' : '📤 Dışa Aktar'}
+            <Icon name="download" size={14} /> {exporting ? 'Aktarılıyor...' : 'Dışa Aktar'}
           </button>
           <button className="btn btn-primary btn-sm" onClick={() => setShowModal(true)}>
-            + Kişi Ekle
+            <Icon name="plus" size={14} /> Kişi Ekle
           </button>
         </div>
       </div>
@@ -195,14 +198,14 @@ function Contacts() {
       <div className="card">
         {error ? (
           <div className="empty-state">
-            <div className="empty-state-icon">⚠️</div>
+            <div className="empty-state-icon"><Icon name="alert" /></div>
             <p>{error}</p>
             <button className="btn btn-secondary" onClick={loadContacts} style={{ marginTop: 12 }}>Yeniden Dene</button>
           </div>
         ) : contacts.length === 0 ? (
           <div className="empty-state">
-            <div className="empty-state-icon">👥</div>
-            <p>Henüz kişi eklenmemiş</p>
+            <div className="empty-state-icon"><Icon name="contacts" /></div>
+            <p>Henüz kişi eklenmemiş. İlk kişinizi ekleyin veya CSV/vCard dosyasıyla toplu içe aktarın.</p>
             <button className="btn btn-primary" onClick={() => setShowModal(true)} style={{ marginTop: 12 }}>
               İlk Kişiyi Ekle
             </button>

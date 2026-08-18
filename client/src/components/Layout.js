@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Outlet, NavLink, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import ErrorBoundary from './ErrorBoundary';
+import Icon from './Icon';
 
 function Layout() {
   const { user, logout } = useAuth();
@@ -14,19 +15,19 @@ function Layout() {
   };
 
   const navItems = [
-    { to: '/', label: 'Dashboard', icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
-    { to: '/send', label: 'SMS Gönder', icon: '✉️' },
-    { to: '/campaigns', label: 'Kampanyalar', icon: '📣' },
-    { to: '/history', label: 'Geçmiş', icon: '📋' },
-    { to: '/contacts', label: 'Kişiler', icon: '👥' },
-    { to: '/opt-outs', label: 'Opt-Out', icon: '🚫' },
-    { to: '/invalid-numbers', label: 'Geçersiz Numara', icon: '📵' },
-    { to: '/templates', label: 'Şablonlar', icon: '📝' },
+    { to: '/', label: 'Dashboard', icon: 'dashboard', end: true },
+    { to: '/send', label: 'SMS Gönder', icon: 'send' },
+    { to: '/campaigns', label: 'Kampanyalar', icon: 'campaigns' },
+    { to: '/history', label: 'Geçmiş', icon: 'history' },
+    { to: '/contacts', label: 'Kişiler', icon: 'contacts' },
+    { to: '/opt-outs', label: 'Opt-Out', icon: 'optouts' },
+    { to: '/invalid-numbers', label: 'Geçersiz Numara', icon: 'invalid' },
+    { to: '/templates', label: 'Şablonlar', icon: 'templates' },
   ];
 
   const adminItems = [
-    { to: '/admin/users', label: 'Kullanıcılar', icon: '👤' },
-    { to: '/admin/settings', label: 'Ayarlar', icon: '⚙️' },
+    { to: '/admin/users', label: 'Kullanıcılar', icon: 'users' },
+    { to: '/admin/settings', label: 'Ayarlar', icon: 'settings' },
   ];
 
   return (
@@ -34,21 +35,24 @@ function Layout() {
       <div className="sidebar-overlay" onClick={() => setSidebarOpen(false)} />
       <aside className="sidebar">
         <div className="sidebar-header">
-          <Link to="/" className="sidebar-logo">SMS PANEL</Link>
+          <Link to="/" className="sidebar-logo">
+            <span className="sidebar-logo-mark">S</span>
+            SMS PANEL
+          </Link>
         </div>
         <nav className="sidebar-nav">
           {navItems.map((item) => (
-            <NavLink key={item.to} to={item.to} end={item.to === '/'} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-              <span className="nav-icon">{item.icon}</span>
-              <span>{item.label || 'Dashboard'}</span>
+            <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
+              <span className="nav-icon"><Icon name={item.icon} /></span>
+              <span>{item.label}</span>
             </NavLink>
           ))}
           {user?.role === 'admin' && (
             <>
-              <div className="nav-divider">ADMIN</div>
+              <div className="nav-divider">Admin</div>
               {adminItems.map((item) => (
                 <NavLink key={item.to} to={item.to} className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-                  <span className="nav-icon">{item.icon}</span>
+                  <span className="nav-icon"><Icon name={item.icon} /></span>
                   <span>{item.label}</span>
                 </NavLink>
               ))}
@@ -57,11 +61,11 @@ function Layout() {
         </nav>
         <div className="sidebar-footer">
           <NavLink to="/profile" className={({ isActive }) => `nav-link ${isActive ? 'active' : ''}`}>
-            <span className="nav-icon">🔧</span>
+            <span className="nav-icon"><Icon name="profile" /></span>
             <span>Profil</span>
           </NavLink>
           <button onClick={handleLogout} className="nav-link nav-logout">
-            <span className="nav-icon">🚪</span>
+            <span className="nav-icon"><Icon name="logout" /></span>
             <span>Çıkış</span>
           </button>
         </div>

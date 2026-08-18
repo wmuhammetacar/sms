@@ -41,7 +41,11 @@ function Settings() {
 
   return (
     <div>
-      <h2 style={{ fontSize: '22px', fontWeight: 700, marginBottom: '24px' }}>Sistem Ayarları</h2>
+      <div className="page-header">
+        <div>
+          <h2 className="page-title">Sistem Ayarları</h2>
+        </div>
+      </div>
 
       {provider && (
         <div className="card" style={{ maxWidth: 500, marginBottom: 20 }}>
@@ -60,7 +64,7 @@ function Settings() {
             </span>
           </div>
           {!provider.configured && provider.active !== 'mock' && (
-            <div className="form-hint" style={{ marginTop: 12, color: 'var(--red, #ef4444)' }}>
+            <div className="form-hint text-danger" style={{ marginTop: 12 }}>
               Bu sağlayıcının kimlik bilgileri eksik. Gerçek SMS gönderimi için .env dosyasını tamamlayın.
             </div>
           )}

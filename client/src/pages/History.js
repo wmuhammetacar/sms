@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import toast from 'react-hot-toast';
 import API from '../utils/api';
 import { useAuth } from '../context/AuthContext';
+import Icon from '../components/Icon';
 
 function History() {
   const { user } = useAuth();
@@ -47,15 +48,19 @@ function History() {
 
   return (
     <div>
-      <div className="card-header" style={{padding: 0, marginBottom: 20}}>
-        <h2 style={{ fontSize: '22px', fontWeight: 700 }}>SMS Geçmişi</h2>
-        <div style={{ display: 'flex', gap: 8 }}>
+      <div className="page-header">
+        <div>
+          <h2 className="page-title">SMS Geçmişi</h2>
+        </div>
+        <div className="header-actions">
           <select className="form-select" style={{ width: 'auto' }} value={filter} onChange={(e) => { setFilter(e.target.value); setPage(1); }}>
             <option value="all">Tümü</option>
             <option value="sent">Başarılı</option>
             <option value="failed">Başarısız</option>
           </select>
-          <button className="btn btn-secondary btn-sm" onClick={handleExport}>📥 CSV İndir</button>
+          <button className="btn btn-secondary btn-sm" onClick={handleExport}>
+            <Icon name="download" size={14} /> CSV İndir
+          </button>
         </div>
       </div>
 
@@ -64,13 +69,13 @@ function History() {
           <div style={{ textAlign: 'center', padding: 40 }}><div className="spinner"></div></div>
         ) : error ? (
           <div className="empty-state">
-            <div className="empty-state-icon">⚠️</div>
+            <div className="empty-state-icon"><Icon name="alert" /></div>
             <p>Geçmiş yüklenemedi</p>
             <button className="btn btn-secondary" onClick={() => setReloadKey((k) => k + 1)} style={{ marginTop: 12 }}>Yeniden Dene</button>
           </div>
         ) : logs.length === 0 ? (
           <div className="empty-state">
-            <div className="empty-state-icon">📋</div>
+            <div className="empty-state-icon"><Icon name="history" /></div>
             <p>Henüz SMS kaydı bulunmuyor</p>
           </div>
         ) : (

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import API from '../utils/api';
 import { useAuth } from '../context/AuthContext';
 import Pagination from '../components/Pagination';
+import Icon from '../components/Icon';
 
 const STATUS_LABELS = {
   queued: 'Sırada',
@@ -49,19 +50,23 @@ function Campaigns() {
 
   return (
     <div>
-      <h2 style={{ fontSize: '22px', fontWeight: 700, marginBottom: 20 }}>Kampanyalar</h2>
+      <div className="page-header">
+        <div>
+          <h2 className="page-title">Kampanyalar</h2>
+        </div>
+      </div>
       <div className="card">
         {loading ? (
           <div style={{ textAlign: 'center', padding: 40 }}><div className="spinner"></div></div>
         ) : error ? (
           <div className="empty-state">
-            <div className="empty-state-icon">⚠️</div>
+            <div className="empty-state-icon"><Icon name="alert" /></div>
             <p>{error}</p>
             <button className="btn btn-secondary" onClick={() => load(false)} style={{ marginTop: 12 }}>Yeniden Dene</button>
           </div>
         ) : campaigns.length === 0 ? (
           <div className="empty-state">
-            <div className="empty-state-icon">📣</div>
+            <div className="empty-state-icon"><Icon name="campaigns" /></div>
             <p>Henüz kampanya bulunmuyor</p>
           </div>
         ) : (
@@ -95,12 +100,12 @@ function Campaigns() {
                           </span>
                         </td>
                         <td>{c.total_count}</td>
-                        <td style={{ color: 'var(--green, #22c55e)' }}>{c.sent_count}</td>
-                        <td style={{ color: 'var(--red, #ef4444)' }}>{c.failed_count}</td>
+                        <td className="text-success">{c.sent_count}</td>
+                        <td className="text-danger">{c.failed_count}</td>
                         <td style={{ minWidth: 120 }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <div style={{ flex: 1, height: 6, borderRadius: 3, background: 'var(--border)', overflow: 'hidden' }}>
-                              <div style={{ width: `${progress}%`, height: '100%', background: 'var(--green, #22c55e)' }} />
+                            <div className="progress-track" style={{ flex: 1 }}>
+                              <div className="progress-fill" style={{ width: `${progress}%`, background: 'var(--green)' }} />
                             </div>
                             <span style={{ fontSize: 12, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>{progress}%</span>
                           </div>

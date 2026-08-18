@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import API from '../utils/api';
 import { useAuth } from '../context/AuthContext';
+import Icon from '../components/Icon';
 
 function Dashboard() {
   const { user } = useAuth();
@@ -32,9 +33,12 @@ function Dashboard() {
 
   return (
     <div>
-      <h2 style={{ fontSize: '22px', fontWeight: 700, marginBottom: '24px' }}>
-        Hoş geldin, {user?.fullname}!
-      </h2>
+      <div className="page-header">
+        <div>
+          <h2 className="page-title">Hoş geldin, {user?.fullname}!</h2>
+          <p className="page-sub">Panel özetiniz ve hızlı işlemler burada.</p>
+        </div>
+      </div>
 
       <div className="stats-grid">
         <div className="stat-card">
@@ -48,11 +52,11 @@ function Dashboard() {
           <div className="stat-label">Bugün Gönderilen</div>
         </div>
         <div className="stat-card">
-          <div className="stat-value" style={{color: 'var(--green)'}}>{stats?.totalSent ?? 0}</div>
+          <div className="stat-value text-success">{stats?.totalSent ?? 0}</div>
           <div className="stat-label">Toplam Başarılı</div>
         </div>
         <div className="stat-card">
-          <div className="stat-value" style={{color: 'var(--red)'}}>{stats?.totalFailed ?? 0}</div>
+          <div className="stat-value text-danger">{stats?.totalFailed ?? 0}</div>
           <div className="stat-label">Toplam Başarısız</div>
         </div>
         {user?.role === 'admin' && (
@@ -62,7 +66,7 @@ function Dashboard() {
               <div className="stat-label">Toplam Kullanıcı</div>
             </div>
             <div className="stat-card">
-              <div className="stat-value" style={{color: 'var(--green)'}}>{stats?.activeUsers ?? 0}</div>
+              <div className="stat-value text-success">{stats?.activeUsers ?? 0}</div>
               <div className="stat-label">Aktif Kullanıcı</div>
             </div>
           </>
@@ -93,16 +97,16 @@ function Dashboard() {
         </div>
         <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
           <Link to="/send" className="btn btn-primary">
-            ✉️ Hemen SMS Gönder
+            <Icon name="send" size={15} /> Hemen SMS Gönder
           </Link>
           <Link to="/contacts" className="btn btn-secondary">
-            👥 Kişileri Yönet
+            <Icon name="contacts" size={15} /> Kişileri Yönet
           </Link>
           <Link to="/templates" className="btn btn-secondary">
-            📝 Şablonları Düzenle
+            <Icon name="templates" size={15} /> Şablonları Düzenle
           </Link>
           <Link to="/history" className="btn btn-secondary">
-            📋 Geçmişi Görüntüle
+            <Icon name="history" size={15} /> Geçmişi Görüntüle
           </Link>
         </div>
       </div>
@@ -125,8 +129,8 @@ function TrendChart({ trend }) {
                 title={`${label}: ${d.sent} başarılı, ${d.failed} başarısız`}
                 style={{ width: '100%', height: `${(total / max) * 120}px`, display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', borderRadius: 4, overflow: 'hidden', background: 'var(--border)' }}
               >
-                <div style={{ height: `${total ? (d.failed / total) * 100 : 0}%`, background: 'var(--red, #ef4444)' }} />
-                <div style={{ height: `${total ? (d.sent / total) * 100 : 0}%`, background: 'var(--green, #22c55e)' }} />
+                <div style={{ height: `${total ? (d.failed / total) * 100 : 0}%`, background: 'var(--red)' }} />
+                <div style={{ height: `${total ? (d.sent / total) * 100 : 0}%`, background: 'var(--green)' }} />
               </div>
               <div style={{ fontSize: 9, color: 'var(--text-secondary)', transform: 'rotate(-45deg)', whiteSpace: 'nowrap', marginTop: 6 }}>{label}</div>
             </div>
@@ -134,18 +138,18 @@ function TrendChart({ trend }) {
         })}
       </div>
       <div style={{ display: 'flex', gap: 16, marginTop: 12, fontSize: 12, color: 'var(--text-secondary)' }}>
-        <span><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: 'var(--green, #22c55e)', marginRight: 4 }} />Başarılı</span>
-        <span><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: 'var(--red, #ef4444)', marginRight: 4 }} />Başarısız</span>
+        <span><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: 'var(--green)', marginRight: 4 }} />Başarılı</span>
+        <span><span style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: 'var(--red)', marginRight: 4 }} />Başarısız</span>
       </div>
     </div>
   );
 }
 
 const PROVIDER_COLORS = {
-  netgsm: '#6366f1',
-  twilio: '#ef4444',
-  textbelt: '#10b981',
-  mock: '#8b5cf6',
+  netgsm: '#1d4ed8',
+  twilio: '#0e7490',
+  textbelt: '#16a34a',
+  mock: '#d97706',
 };
 
 const PROVIDER_LABELS = {

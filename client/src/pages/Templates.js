@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import API from '../utils/api';
 import toast from 'react-hot-toast';
+import Icon from '../components/Icon';
 
 function Templates() {
   const [templates, setTemplates] = useState([]);
@@ -53,10 +54,12 @@ function Templates() {
 
   return (
     <div>
-      <div className="card-header" style={{ padding: 0, marginBottom: 20 }}>
-        <h2 style={{ fontSize: '22px', fontWeight: 700 }}>Şablonlar</h2>
+      <div className="page-header">
+        <div>
+          <h2 className="page-title">Şablonlar</h2>
+        </div>
         <button className="btn btn-primary btn-sm" onClick={() => setShowModal(true)}>
-          + Yeni Şablon
+          <Icon name="plus" size={14} /> Yeni Şablon
         </button>
       </div>
 
@@ -65,14 +68,14 @@ function Templates() {
           <div style={{ textAlign: 'center', padding: 40 }}><div className="spinner"></div></div>
         ) : error ? (
           <div className="empty-state">
-            <div className="empty-state-icon">⚠️</div>
+            <div className="empty-state-icon"><Icon name="alert" /></div>
             <p>Şablonlar yüklenemedi</p>
             <button className="btn btn-secondary" onClick={loadTemplates} style={{ marginTop: 12 }}>Yeniden Dene</button>
           </div>
         ) : templates.length === 0 ? (
           <div className="empty-state">
-            <div className="empty-state-icon">📝</div>
-            <p>Henüz şablon eklenmemiş</p>
+            <div className="empty-state-icon"><Icon name="templates" /></div>
+            <p>Henüz şablon eklenmemiş. Sık kullandığınız mesajları şablon olarak saklayın.</p>
             <button className="btn btn-primary" onClick={() => setShowModal(true)} style={{ marginTop: 12 }}>İlk Şablonu Oluştur</button>
           </div>
         ) : (

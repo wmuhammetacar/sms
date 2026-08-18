@@ -1,4 +1,5 @@
 import React from 'react';
+import Icon from './Icon';
 
 // React 18: render hatası tüm uygulamayı karartmasın; şık bir hata ekranı göster.
 class ErrorBoundary extends React.Component {
@@ -19,7 +20,7 @@ class ErrorBoundary extends React.Component {
     if (this.state.error) {
       return (
         <div className="card" style={{ padding: 32, textAlign: 'center', marginTop: 24 }}>
-          <div className="empty-state-icon">⚠️</div>
+          <div className="empty-state-icon"><Icon name="alert" /></div>
           <h3 style={{ margin: '8px 0' }}>Beklenmeyen bir hata oluştu</h3>
           <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginBottom: 16 }}>
             Sayfa yüklenirken bir sorun yaşandı. Lütfen yeniden deneyin.
