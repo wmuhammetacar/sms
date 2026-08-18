@@ -34,10 +34,10 @@ const corsOrigins = (process.env.CORS_ORIGIN || '').split(',').map((s) => s.trim
 app.use(cors(corsOrigins.length ? { origin: corsOrigins } : {}));
 app.use(helmet());
 
-// Genel istek limiti
+// Genel istek limiti (env ile artırılabilir: milyonluk gönderim için parçalı yükleme akışları)
 app.use('/api', rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 300,
+  max: parseInt(process.env.GENERAL_RATE_LIMIT_MAX || '300', 10),
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Çok fazla istek, lütfen daha sonra tekrar deneyin.' },
@@ -63,7 +63,8 @@ const sendLimiter = rateLimit({
   message: { error: 'Çok fazla gönderim isteği, lütfen 1 dakika sonra tekrar deneyin.' },
 });
 
-app.use(express.json({ limit: '2mb' }));
+// Gövde limiti env ile açılabilir (toplu kişi/numara yüklemesi gibi büyük JSON akışları için)
+app.use(express.json({ limit: process.env.BODY_LIMIT || '2mb' }));
 app.use(express.urlencoded({ extended: true })); // Twilio gibi form-encoded callback'ler için
 
 app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));

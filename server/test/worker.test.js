@@ -155,3 +155,117 @@ test('kullanıcı silme: ilişkili kayıtlar cascade temizlenir, FK hatası olma
   assert.equal(db.prepareGet('SELECT COUNT(*) AS c FROM campaign_recipients WHERE campaign_id = ?', [campaignId]).c, 0);
   assert.equal(db.prepareGet('SELECT COUNT(*) AS c FROM idempotency_keys WHERE user_id = ?', [userId]).c, 0);
 });
+
+// Toplu işleme (batch-persist) testleri: BATCH/CONCURRENCY'yi küçük tut ki tek turda kapansın.
+test('processCampaign: tüm alıcılar başarılı -> sent_count/loglar tek batch yazımı', async () => {
+  const counts = db.prepareAll('SELECT COUNT(*) AS c FROM sms_logs');
+  const before = counts[0].c || 0;
+
+  const u = db.prepareExecute(
+    "INSERT INTO users (username, password, fullname, role, balance) VALUES (?, '-', 'B', 'user', 100)",
+    [`batch_${Date.now()}_${Math.floor(Math.random() * 100000)}`]
+  );
+  const userId = u.lastInsertRowid;
+  const c = db.prepareExecute(
+    "INSERT INTO campaigns (user_id, message, sender_id, total_count, credit_per_message, credits_reserved, status) VALUES (?, 'test', 'X', 5, 2, 10, 'queued')",
+    [userId]
+  );
+  const campaignId = c.lastInsertRowid;
+  for (let i = 0; i < 5; i++) {
+    db.prepareExecute('INSERT INTO campaign_recipients (campaign_id, phone) VALUES (?, ?)', [campaignId, `9055500001${i}`]);
+  }
+  const campaign = db.prepareGet('SELECT * FROM campaigns WHERE id = ?', [campaignId]);
+
+  const { processCampaign } = require('../src/utils/sender');
+  const okSend = async () => ({ success: true, provider: 'mock', providerResponse: {} });
+  await processCampaign(campaign, okSend);
+
+  const camp = db.prepareGet('SELECT * FROM campaigns WHERE id = ?', [campaignId]);
+  assert.equal(camp.status, 'completed');
+  assert.equal(camp.sent_count, 5);
+  assert.equal(camp.failed_count, 0);
+  assert.equal(camp.credits_used, 10);
+
+  const pending = db.prepareGet("SELECT COUNT(*) AS c FROM campaign_recipients WHERE campaign_id = ? AND status = 'pending'", [campaignId]);
+  assert.equal(pending.c, 0);
+  const logs = db.prepareGet("SELECT COUNT(*) AS c FROM sms_logs WHERE campaign_id = ? AND status = 'sent'", [campaignId]);
+  assert.equal(logs.c, 5);
+  assert.equal(db.prepareGet('SELECT COUNT(*) AS c FROM sms_logs').c, before + 5);
+});
+
+test('processCampaign: karışık sonuçlar -> sayaçlar, iadeler ve otomatik invalid kaydı doğru', async () => {
+  const u = db.prepareExecute(
+    "INSERT INTO users (username, password, fullname, role, balance) VALUES (?, '-', 'M', 'user', 20)",
+    [`mixed_${Date.now()}_${Math.floor(Math.random() * 100000)}`]
+  );
+  const userId = u.lastInsertRowid;
+  const c = db.prepareExecute(
+    "INSERT INTO campaigns (user_id, message, sender_id, total_count, credit_per_message, credits_reserved, status) VALUES (?, 'test', 'X', 4, 2, 8, 'queued')",
+    [userId]
+  );
+  const campaignId = c.lastInsertRowid;
+  const phones = ['905550000020', '905550000021', '905550000022', '905550000023'];
+  for (const p of phones) db.prepareExecute('INSERT INTO campaign_recipients (campaign_id, phone) VALUES (?, ?)', [campaignId, p]);
+  const campaign = db.prepareGet('SELECT * FROM campaigns WHERE id = ?', [campaignId]);
+
+  // 2 başarılı, 1 geçici hata (başarısız+iade), 1 kalıcı "invalid number" (otomatik invalid kaydı)
+  let i = 0;
+  const sendFn = async () => {
+    i++;
+    if (i === 1 || i === 2) return { success: true, provider: 'mock' };
+    if (i === 3) return { success: false, message: 'gecici ag hatasi', provider: 'textbelt', permanent: false };
+    return { success: false, message: 'invalid number', provider: 'textbelt', permanent: true };
+  };
+
+  const { processCampaign } = require('../src/utils/sender');
+  await processCampaign(campaign, sendFn);
+
+  const camp = db.prepareGet('SELECT * FROM campaigns WHERE id = ?', [campaignId]);
+  assert.equal(camp.sent_count, 2);
+  assert.equal(camp.failed_count, 2);
+  assert.equal(camp.credits_used, 4);
+
+  // İade: 2 başarısız x 2 kredi = 4 kredi geri (20 -> 24)
+  const user = db.prepareGet('SELECT balance FROM users WHERE id = ?', [userId]);
+  assert.equal(user.balance, 24);
+  const refundTx = db.prepareGet("SELECT COUNT(*) AS c FROM balance_transactions WHERE user_id = ? AND type = 'add'", [userId]);
+  assert.equal(refundTx.c, 2);
+
+  // Kalıcı invalid numara otomatik kayıt altına alındı (905550000023)
+  const inv = db.prepareGet("SELECT reason FROM invalid_numbers WHERE user_id = ? AND phone = '905550000023'", [userId]);
+  assert.equal(inv.reason, 'otomatik_tespit');
+});
+
+test('tick: iki bekleyen kampanya paralel işlenir (CAMPAIGN_CONCURRENCY)', async () => {
+  const u = db.prepareExecute(
+    "INSERT INTO users (username, password, fullname, role, balance) VALUES (?, '-', 'T2', 'user', 20)",
+    [`tick2_${Date.now()}_${Math.floor(Math.random() * 100000)}`]
+  );
+  const userId = u.lastInsertRowid;
+
+  const c1 = db.prepareExecute(
+    "INSERT INTO campaigns (user_id, message, sender_id, total_count, credit_per_message, credits_reserved, status) VALUES (?, 't1', 'X', 2, 1, 2, 'queued')",
+    [userId]
+  );
+  const c2 = db.prepareExecute(
+    "INSERT INTO campaigns (user_id, message, sender_id, total_count, credit_per_message, credits_reserved, status) VALUES (?, 't2', 'X', 2, 1, 2, 'queued')",
+    [userId]
+  );
+  for (const id of [c1.lastInsertRowid, c2.lastInsertRowid]) {
+    db.prepareExecute('INSERT INTO campaign_recipients (campaign_id, phone) VALUES (?, ?)', [id, '905550000030']);
+    db.prepareExecute('INSERT INTO campaign_recipients (campaign_id, phone) VALUES (?, ?)', [id, '905550000031']);
+  }
+
+  process.env.SMS_PROVIDER = 'mock';
+  const { tick } = require('../src/utils/sender');
+  try {
+    await tick();
+  } finally {
+    delete process.env.SMS_PROVIDER;
+  }
+
+  const s1 = db.prepareGet('SELECT status FROM campaigns WHERE id = ?', [c1.lastInsertRowid]);
+  const s2 = db.prepareGet('SELECT status FROM campaigns WHERE id = ?', [c2.lastInsertRowid]);
+  assert.equal(s1.status, 'completed');
+  assert.equal(s2.status, 'completed');
+});

@@ -6,9 +6,12 @@ const { prepareGet, prepareAll, prepareExecute, transaction } = require('../mode
 const { sendSMS, isInvalidNumberError } = require('./smsProvider');
 const { personalize, normalizePhone } = require('./phone');
 
-const CONCURRENCY = parseInt(process.env.SMS_CONCURRENCY || '5', 10);   // aynı anda işlenecek alıcı sayısı
+const CONCURRENCY = parseInt(process.env.SMS_CONCURRENCY || '20', 10);   // aynı anda işlenecek alıcı sayısı
 const IDLE_MS = parseInt(process.env.SMS_IDLE_MS || '3000', 10);        // boştayken sonraki kontrol arası
-const BATCH = parseInt(process.env.SMS_BATCH || '50', 10);             // bir turda çekilecek bekleyen alıcı sayısı
+const BATCH = parseInt(process.env.SMS_BATCH || '500', 10);             // bir turda çekilecek bekleyen alıcı sayısı
+// Aynı anda işlenecek kampanya sayısı: sağlayıcı beklemeleri (await) diğer kampanyanın
+// gönderimleriyle iç içe geçer, böylece toplam verim tek kampanyanın CONCURRENCY'siyle sınırlanmaz.
+const CAMPAIGN_CONCURRENCY = parseInt(process.env.SMS_CAMPAIGN_CONCURRENCY || '2', 10);
 
 // Geçici hatalarda tekrar deneme ve sağlayıcı hız sınırı ayarları
 const MAX_RETRIES = parseInt(process.env.SMS_MAX_RETRIES || '2', 10);       // ilk denemeden sonraki tekrar sayısı
@@ -88,56 +91,94 @@ async function sendWithRetry(phone, message, senderId, sendFn = sendSMS) {
   return { ...result, attempts: MAX_RETRIES + 1 };
 }
 
-// Tek bir alıcıyı işler: SMS gönderir, log yazar, sayaçları ve (başarısızsa) iadeyi kaydeder.
-// sendFn testlerde sahte sağlayıcı enjekte etmeyi sağlar (varsayılan gerçek sendSMS).
-async function processRecipient(campaign, recipient, sendFn) {
+// Tek bir alıcıyı gönderir ve yazma için gereken veriyi hazırlar (DB'ye dokunmaz).
+// Sonuçlar processCampaign'de toplanıp batch olarak tek transaction'da yazılır;
+// böylece milyonluk kampanyalarda transaction/lock yükü ciddi biçimde azalır.
+async function prepareRecipient(campaign, recipient, sendFn) {
   const message = personalize(campaign.message, recipient);
   const result = await sendWithRetry(recipient.phone, message, campaign.sender_id || 'SMS Panel', sendFn);
-  const ok = !!result.success;
-  const cpm = campaign.credit_per_message;
+  return {
+    recipientId: recipient.id,
+    phone: recipient.phone,
+    userId: campaign.user_id,
+    campaignId: campaign.id,
+    senderId: campaign.sender_id || 'SMS Panel',
+    ok: !!result.success,
+    cpm: campaign.credit_per_message,
+    provider: result.provider,
+    responseJson: buildResponseJson(!!result.success, result),
+    message,
+    invalidRegister: !result.success && isInvalidNumberError(result),
+  };
+}
 
+// Hazırlanan sonuçları normalize edilmiş aynı kampanyanın yazmalarıyla tek transaction'da
+// diske basar: loglar, alıcı durumları, kampanya sayaçları, (başarısızsa) iadeler ve
+// otomatik geçersiz numara kaydı. Ok yazım sayısını döndürür.
+function persistResults(results = []) {
+  if (results.length === 0) return 0;
+  const first = results[0];
   transaction(() => {
-    prepareExecute(
-      'INSERT INTO sms_logs (user_id, campaign_id, recipient, message, sender_id, status, provider, provider_response, credits_used) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [
-        campaign.user_id, campaign.id, recipient.phone, message, campaign.sender_id,
-        ok ? 'sent' : 'failed',
-        result.provider,
-        buildResponseJson(ok, result),
-        ok ? cpm : 0,
-      ]
-    );
-    prepareExecute('UPDATE campaign_recipients SET status = ? WHERE id = ?', [ok ? 'sent' : 'failed', recipient.id]);
+    let okCount = 0;
+    let failCount = 0;
+    let creditSum = 0;
+    let refundSum = 0;
 
-    if (ok) {
-      prepareExecute('UPDATE campaigns SET sent_count = sent_count + 1, credits_used = credits_used + ? WHERE id = ?', [cpm, campaign.id]);
-      // Numara artık çalışıyor: eskiden geçersiz listesindeyse (yeniden atanmış olabilir) çıkar
-      prepareExecute('DELETE FROM invalid_numbers WHERE user_id = ? AND phone = ?', [campaign.user_id, recipient.phone]);
-    } else {
-      // Rezerve edilen kredi başarısız gönderim için iade edilir
-      prepareExecute('UPDATE campaigns SET failed_count = failed_count + 1 WHERE id = ?', [campaign.id]);
-      prepareExecute('UPDATE users SET balance = balance + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [cpm, campaign.user_id]);
+    for (const r of results) {
       prepareExecute(
-        'INSERT INTO balance_transactions (user_id, amount, type, description) VALUES (?, ?, ?, ?)',
-        [campaign.user_id, cpm, 'add', `Kampanya #${campaign.id} iade (başarısız: ${recipient.phone})`]
+        'INSERT INTO sms_logs (user_id, campaign_id, recipient, message, sender_id, status, provider, provider_response, credits_used) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [r.userId, r.campaignId, r.phone, r.message, r.senderId, r.ok ? 'sent' : 'failed', r.provider, r.responseJson, r.ok ? r.cpm : 0]
       );
-      // "Geçersiz/eskimiş numara" hatasıysa otomatik olarak listelemeye al (sonraki gönderimlerde atlanır)
-      if (isInvalidNumberError(result)) {
+      prepareExecute('UPDATE campaign_recipients SET status = ? WHERE id = ?', [r.ok ? 'sent' : 'failed', r.recipientId]);
+
+      if (r.ok) {
+        okCount++;
+        creditSum += r.cpm;
+        // Numara artık çalışıyor: eskiden geçersiz listesindeyse (yeniden atanmış olabilir) çıkar
+        prepareExecute('DELETE FROM invalid_numbers WHERE user_id = ? AND phone = ?', [r.userId, r.phone]);
+      } else {
+        failCount++;
+        refundSum += r.cpm;
+        // Rezerve edilen kredi başarısız gönderim için iade edilir
         prepareExecute(
-          'INSERT OR IGNORE INTO invalid_numbers (user_id, phone, reason, provider, provider_response) VALUES (?, ?, ?, ?, ?)',
-          [
-            campaign.user_id, normalizePhone(recipient.phone), 'otomatik_tespit',
-            result.provider, buildResponseJson(ok, result),
-          ]
+          'INSERT INTO balance_transactions (user_id, amount, type, description) VALUES (?, ?, ?, ?)',
+          [r.userId, r.cpm, 'add', `Kampanya #${r.campaignId} iade (başarısız: ${r.phone})`]
         );
+        // "Geçersiz/eskimiş numara" hatasıysa otomatik olarak listelemeye al (sonraki gönderimlerde atlanır)
+        if (r.invalidRegister) {
+          prepareExecute(
+            'INSERT OR IGNORE INTO invalid_numbers (user_id, phone, reason, provider, provider_response) VALUES (?, ?, ?, ?, ?)',
+            [r.userId, normalizePhone(r.phone), 'otomatik_tespit', r.provider, r.responseJson]
+          );
+        }
       }
     }
+
+    if (okCount > 0) {
+      prepareExecute('UPDATE campaigns SET sent_count = sent_count + ?, credits_used = credits_used + ? WHERE id = ?', [okCount, creditSum, first.campaignId]);
+    }
+    if (failCount > 0) {
+      prepareExecute('UPDATE campaigns SET failed_count = failed_count + ? WHERE id = ?', [failCount, first.campaignId]);
+    }
+    if (refundSum > 0) {
+      prepareExecute('UPDATE users SET balance = balance + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [refundSum, first.userId]);
+    }
   });
-  return ok;
+  return results.length;
+}
+
+// Tek bir alıcıyı işler: SMS gönderir ve sonucu kalıcılaştırır.
+// sendFn testlerde sahte sağlayıcı enjekte etmeyi sağlar (varsayılan gerçek sendSMS).
+async function processRecipient(campaign, recipient, sendFn = sendSMS) {
+  const prepared = await prepareRecipient(campaign, recipient, sendFn);
+  persistResults([prepared]);
+  return prepared.ok;
 }
 
 // Bir kampanyanın bekleyen alıcılarını CONCURRENCY kadar paralel işleyerek bitirir.
-async function processCampaign(campaign) {
+// Sonuçlar BATCH ölçeğinde toplanır ve tek transaction kuşaklarında diske yazılır.
+// sendFn testlerde sahte sağlayıcı enjekte etmeyi sağlar (varsayılan gerçek sendSMS).
+async function processCampaign(campaign, sendFn = sendSMS) {
   prepareExecute("UPDATE campaigns SET status = 'processing' WHERE id = ?", [campaign.id]);
 
   // campaign nesnesini güncel kredi alanıyla tazele
@@ -150,34 +191,49 @@ async function processCampaign(campaign) {
     );
     if (pending.length === 0) break;
 
+    const batch = [];
     for (let i = 0; i < pending.length; i += CONCURRENCY) {
       const chunk = pending.slice(i, i + CONCURRENCY);
-      await Promise.all(chunk.map((r) => processRecipient(fresh, r)));
+      batch.push(...(await Promise.all(chunk.map((r) => prepareRecipient(fresh, r, sendFn)))));
+    }
+
+    try {
+      persistResults(batch);
+    } catch (err) {
+      // Batch yazma hatası: tek bir sorunlu satır tüm batch'i engellemesin, tek tek yeniden denenir
+      console.error(`[worker] Kampanya #${fresh.id} toplu yazma hatası, tek tek deneniyor:`, err.message);
+      for (const r of batch) {
+        try { persistResults([r]); } catch (e) { console.error(`[worker] alıcı #${r.recipientId} yazılamadı:`, e.message); }
+      }
     }
   }
 
   prepareExecute("UPDATE campaigns SET status = 'completed' WHERE id = ?", [campaign.id]);
 }
 
-// Zamanı gelmiş (queued/processing) kampanyaları en eskiden yeniye işler.
+// Zamanı gelmiş (queued/processing/scheduled) kampanyaları en eskiden yeniye, CAMPAIGN_CONCURRENCY
+// kadarını bir arada işler. Farklı kampanyaların sağlayıcı beklemeleri iç içe geçer (paralel verim).
 async function tick() {
   if (ticking) return;
   ticking = true;
   try {
     for (;;) {
-      const campaign = prepareGet(
+      const campaigns = prepareAll(
         `SELECT * FROM campaigns
          WHERE status IN ('queued', 'processing', 'scheduled')
            AND (scheduled_at IS NULL OR scheduled_at <= datetime('now'))
-         ORDER BY created_at ASC LIMIT 1`
+         ORDER BY created_at ASC LIMIT ?`,
+        [CAMPAIGN_CONCURRENCY]
       );
-      if (!campaign) break;
-      try {
-        await processCampaign(campaign);
-      } catch (err) {
-        console.error(`[worker] Kampanya #${campaign.id} işlenemedi:`, err.message);
-        prepareExecute("UPDATE campaigns SET status = 'failed' WHERE id = ?", [campaign.id]);
-      }
+      if (campaigns.length === 0) break;
+      await Promise.all(campaigns.map(async (campaign) => {
+        try {
+          await processCampaign(campaign);
+        } catch (err) {
+          console.error(`[worker] Kampanya #${campaign.id} işlenemedi:`, err.message);
+          prepareExecute("UPDATE campaigns SET status = 'failed' WHERE id = ?", [campaign.id]);
+        }
+      }));
     }
   } finally {
     ticking = false;
@@ -210,4 +266,4 @@ async function stopWorkerAndWait(timeoutMs = 10000) {
   }
 }
 
-module.exports = { startWorker, kick, stopWorker, stopWorkerAndWait, tick, sendWithRetry, throttle, maskProviderResponse, processRecipient };
+module.exports = { startWorker, kick, stopWorker, stopWorkerAndWait, tick, sendWithRetry, throttle, maskProviderResponse, processRecipient, processCampaign, persistResults, prepareRecipient };

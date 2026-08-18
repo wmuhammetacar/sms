@@ -63,6 +63,18 @@ npm run dev
 | `TEXTBELT_API_KEY` | Textbelt anahtarı |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_FROM_NUMBER` | Twilio bilgileri |
 | `NETGSM_USERNAME` / `NETGSM_PASSWORD` / `NETGSM_HEADER` | Netgsm bilgileri |
+| `SMS_CONCURRENCY` | Aynı anda işlenecek alıcı sayısı (varsayılan 20) |
+| `SMS_BATCH` | Bir turda DB'den çekilen bekleyen alıcı sayısı (varsayılan 500) |
+| `SMS_CAMPAIGN_CONCURRENCY` | Aynı anda işlenecek kampanya sayısı (varsayılan 2) |
+| `SMS_IDLE_MS` | Worker boş kontrol aralığı (varsayılan 3000ms) |
+| `SMS_MAX_RETRIES` / `SMS_RETRY_BASE_MS` | Geçici hata tekrar denemesi (backoff) |
+| `SMS_RATE_PER_SEC` | Sağlayıcı saniye sınırı (0 = sınırsız) |
+| `SEND_RATE_LIMIT_MAX` | `/sms/send` için dakikalık istek limiti (varsayılan 60) |
+| `GENERAL_RATE_LIMIT_MAX` | Genel API limiti, 15 dk/IP (varsayılan 300) |
+| `MAX_RECIPIENTS` | Tek istekte alıcı sınırı `/sms/send` (varsayılan 15000) |
+| `MAX_GROUP_RECIPIENTS` | `/sms/send/group` tek kampanya üst sınırı (varsayılan 250000) |
+| `BODY_LIMIT` | İstek gövdesi üst sınırı (varsayılan 2mb) |
+| `RECIPIENT_INSERT_CHUNK` | Gruba gönderimde alıcı kayıt parça boyutu (varsayılan 5000) |
 
 > `mock` sağlayıcı gerçek SMS göndermez; gönderimi konsola yazar. Test/demo için idealdir.
 
@@ -128,6 +140,7 @@ client/src
 ## Notlar
 
 - Veritabanı ilk çalıştırmada otomatik oluşturulur; ayrı bir migration adımı yoktur.
+- **Yüksek hacimli gönderim:** `POST /sms/send/group` rehber grubundan (ya da tüm rehberden) alıcıyı sunucuda toplar; opt-out ve geçersiz numaralar otomatik elenir, kredi atomik rezerve edilir ve alıcılar parçalı yazılır (kara cuma tarzı milyonluk blast için). Tek tek numara listesiyle gönderim `/sms/send` (varsayılan en fazla `MAX_RECIPIENTS`) üzerinden yapılır.
 - Numaralar `905XXXXXXXXX` biçimine normalize edilir; rehber, opt-out ve invalid-numbers eşleştirmesi bu biçim üzerinden yapılır.
 - Geçersiz numara sistemi: Gönderimde sağlayıcı "geçersiz numara" hatası dönerse numara `invalid_numbers` tablosuna otomatik yazılır ve sonraki gönderimlerde atlanır (`invalidSkipped`); numara başarıyla gönderildiğinde listeden otomatik temizlenir. Toplu doğrulama `POST /sms/invalid-numbers/validate` (tek istekte 1000 numara sınırı) ile yapılır. Kredi iadesi: başarısız gönderimlerde segment karşılığı kredi hesaba geri döner.
 - KVKK/İYS: Ticari SMS gönderiminde alıcı rızası ve opt-out yönetimi yasal sorumluluğunuzdadır. Opt-out listesi bu yükümlülüğü kolaylaştırır ancak İYS entegrasyonu ayrıca gereklidir.

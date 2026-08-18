@@ -232,6 +232,97 @@ test('delivery webhook (POST /api/sms/delivery): form-encoded callback sms_logs 
   assert.equal(bad.status, 400);
 });
 
+test('send/group: rehber grubundan toplu gönderim, KVKK filtresi ve idempotency', async () => {
+  const login = await api('POST', '/api/auth/login', { username: 'admin', password: 'admin123' });
+  const token = login.data.token;
+  db.prepareExecute('UPDATE users SET balance = balance + 10000 WHERE username = ?', ['admin']);
+  const admin = db.prepareGet("SELECT id FROM users WHERE username = 'admin'");
+
+  // 'Kara Cuma' grubuna 5 kişi ekle; 1'i opt-out, 1'i invalid listesinde olsun
+  await api('POST', '/api/sms/contacts/bulk', {
+    contacts: [
+      { phone: '05310000001', fullname: 'A', group_name: 'Kara Cuma' },
+      { phone: '05310000002', fullname: 'B', group_name: 'Kara Cuma' },
+      { phone: '05310000003', fullname: 'C', group_name: 'Kara Cuma' },
+      { phone: '05310000004', fullname: 'D', group_name: 'Kara Cuma' },
+      { phone: '05310000005', fullname: 'E', group_name: 'Kara Cuma' },
+      { phone: '05310000099', fullname: 'Diğer', group_name: 'Yaz Kampanyası' },
+    ],
+  }, token);
+
+  // opt-out (C) + invalid (D) → gönderimde atlanmalı
+  await api('POST', '/api/sms/opt-outs', { phone: '05310000003' }, token);
+  await api('POST', '/api/sms/invalid-numbers', { phone: '05310000004' }, token);
+
+  const send = await api('POST', '/api/sms/send/group', {
+    group: 'Kara Cuma',
+    message: 'Kara Cuma indirimi bugün başladı, kaçırma!',
+    title: 'Kara Cuma',
+  }, token);
+  assert.equal(send.status, 202);
+  assert.equal(send.data.totalQueued, 3);           // 5 - 1 opt-out - 1 invalid
+  assert.equal(send.data.blockedCount, 1);
+  assert.equal(send.data.invalidSkipped, 1);
+  assert.ok(send.data.campaignId);
+
+  const cid = send.data.campaignId;
+  const det = await api('GET', `/api/sms/campaigns/${cid}`, null, token);
+  assert.equal(det.status, 200);
+  assert.equal(det.data.total_count, 3);
+
+  const recs = await api('GET', `/api/sms/campaigns/${cid}/recipients?page=1&limit=50`, null, token);
+  assert.equal(recs.data.total, 3);
+  const phones = recs.data.recipients.map((r) => r.phone).sort();
+  assert.deepEqual(phones, ['905310000001', '905310000002', '905310000005']);
+
+  // Filtresiz (tüm rehber) gönderim
+  const allSend = await api('POST', '/api/sms/send/group', {
+    message: 'Tüm rehbere özel mesaj',
+  }, token);
+  assert.equal(allSend.status, 202);
+  // 6 kişi - bu gruba özel olmayanlarla; yeni eklenen 'Diğer' hariç hepsi zaten kullanılıyor.
+  // (7 kişi kayıtlıdır: 5 Kara Cuma + 1 Yaz + önceki testlerden eklenenler. totalQueued >= 3 olmalı)
+  assert.ok(allSend.data.totalQueued >= 3);
+
+  // Var olmayan grup → 400
+  const noGroup = await api('POST', '/api/sms/send/group', { group: 'Yok Boyle', message: 'x' }, token);
+  assert.equal(noGroup.status, 400);
+
+  // Tümü filtrelenen durum: yalnız C ve D'yi gönder dersen opt-out+invalid → 400
+  const bulkOnly = await api('POST', '/api/sms/contacts/bulk', {
+    contacts: [
+      { phone: '05320000001', fullname: 'Sadece Opt', group_name: 'Hepsi Engelli' },
+      { phone: '05320000002', fullname: 'Sadece Inv', group_name: 'Hepsi Engelli' },
+    ],
+  }, token);
+  assert.equal(bulkOnly.status, 200);
+  await api('POST', '/api/sms/opt-outs', { phone: '05320000001' }, token);
+  await api('POST', '/api/sms/invalid-numbers', { phone: '05320000002' }, token);
+  const allFiltered = await api('POST', '/api/sms/send/group', { group: 'Hepsi Engelli', message: 'x' }, token);
+  assert.equal(allFiltered.status, 400);
+  assert.equal(allFiltered.data.invalidSkipped, 1);
+
+  // Idempotency: aynı anahtar ikinci istekte yeni kampanya açmaz
+  const key = `group_idem_${Date.now()}`;
+  const groupSend = () => api('POST', '/api/sms/send/group', {
+    group: 'Yaz Kampanyası',
+    message: 'idem',
+  }, token, { 'Idempotency-Key': key });
+  const g1 = await groupSend();
+  const g2 = await groupSend();
+  assert.equal(g1.status, 202);
+  assert.equal(g2.status, 200);
+  assert.equal(g2.data.campaignId, g1.data.campaignId);
+
+  // 'Yaz Kampanyası' grubu tek kişilik (05310000099 aktif kişi) — artık o da gönderilmiş olabilir
+  assert.equal(g2.data.totalQueued, g1.data.totalQueued);
+
+  // İzolasyon: bu testin invalid_numbers'a eklediği kayıtları sil (sonraki testler sayım yapıyor)
+  for (const p of ['905310000004', '905320000002']) {
+    db.prepareExecute('DELETE FROM invalid_numbers WHERE user_id = ? AND phone = ?', [admin.id, p]);
+  }
+});
+
 test('invalid-numbers: ekle / listele / sil / gönderimde otomatik atla', async () => {
   const login = await api('POST', '/api/auth/login', { username: 'admin', password: 'admin123' });
   const token = login.data.token;

@@ -10,7 +10,14 @@ let db;
 
 function initDB() {
   db = new Database(DB_PATH);
+  // Yüksek hacimli (milyon alıcılı) gönderimde çakışan yazmalar için:
+  // WAL okur-yazarı ayırır, NORMAL fsync'i azaltır, busy_timeout bekleyen yazmaları
+  // 'database is locked' yerine sıraya sokar, WAL dosyası boyutu sınırlanır.
   db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = NORMAL');
+  db.pragma('busy_timeout = 10000');
+  db.pragma('journal_size_limit = 67108864'); // 64MB — WAL dosyası bu sınırda checkpoint edilir
+  db.pragma('cache_size = -20000');           // ~20MB in-memory sayfa önbelleği
   db.pragma('foreign_keys = ON');
 
   db.exec(`

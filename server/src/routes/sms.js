@@ -13,11 +13,16 @@ dotenv.config({ path: path.join(__dirname, '..', '..', '.env') });
 
 const router = express.Router();
 
-// Gönderim sınırları: tek istekte alıcı/karakter aşırılığını (kötüye kullanım/DoS) engeller
-const MAX_RECIPIENTS = 15000;
+// Gönderim sınırları: tek istekte alıcı/karakter aşırılığını (kötüye kullanım/DoS) engeller.
+// Yüksek hacimli senaryolar (milyonluk Kara Cuma kampanyası) için env ile artırılabilir.
+const MAX_RECIPIENTS = parseInt(process.env.MAX_RECIPIENTS || '15000', 10);
+const MAX_GROUP_RECIPIENTS = parseInt(process.env.MAX_GROUP_RECIPIENTS || '250000', 10);
 const MAX_MESSAGE_LEN = 1600;
 const MAX_SENDER_LEN = 11;
 const MAX_TITLE_LEN = 200;
+// Gruba gönderimde alıcı kayıtları tek dev transaction yerine parçalı (chunked) yazılır;
+// bu parça boyutu uzun kilidi sınırlar, 1M kaydın eklenmesini makul sürelere indirir.
+const RECIPIENT_INSERT_CHUNK = parseInt(process.env.RECIPIENT_INSERT_CHUNK || '5000', 10);
 
 // Yalnızca bilinen ayar anahtarlarının yazılmasına izin ver
 const ALLOWED_SETTINGS = new Set(['sms_per_credit']);
@@ -49,13 +54,27 @@ function normalizeRecipients(recipients) {
   return out;
 }
 
-router.post('/send', asyncHandler(async (req, res) => {
-  const { recipients, message, senderId, title } = req.body;
-  const userId = req.user.id;
+// Gönderim ortak yardımcıları ------------------------------------------------------------------
+// Idempotency: aynı Idempotency-Key ile gelen tekrar isteklerde (çift tıklama, ağ retry'ı)
+// yeni kampanya oluşturup tekrar ücretlendirme yapma. Tekrar varsa yanıt yükü döner, yoksa null.
+function idempotencyRepeat(userId, idemKey) {
+  if (!idemKey) return null;
+  const prev = prepareGet('SELECT campaign_id FROM idempotency_keys WHERE user_id = ? AND key = ?', [userId, idemKey]);
+  if (!prev) return null;
+  const camp = prepareGet('SELECT status, total_count FROM campaigns WHERE id = ?', [prev.campaign_id]);
+  return {
+    message: 'Bu istek daha önce alındı (idempotent tekrar)',
+    campaignId: prev.campaign_id,
+    status: camp ? camp.status : 'unknown',
+    totalQueued: camp ? camp.total_count : 0,
+    idempotent: true,
+  };
+}
 
-  if (!recipients || !message) {
-    return res.status(400).json({ error: 'Alıcı numara ve mesaj zorunludur' });
-  }
+// Mesaj/sender/title alanlarını ortak doğrular; hatalıysa 400 yanıtını iletir, sorun yoksa null.
+function validateSendFields(body, res) {
+  const { message, senderId, title } = body;
+  if (!message) return res.status(400).json({ error: 'Alıcı numara ve mesaj zorunludur' });
   if (typeof message !== 'string' || message.trim().length === 0) {
     return res.status(400).json({ error: 'Mesaj geçersiz' });
   }
@@ -68,73 +87,49 @@ router.post('/send', asyncHandler(async (req, res) => {
   if (title && typeof title === 'string' && title.length > MAX_TITLE_LEN) {
     return res.status(400).json({ error: `Kampanya başlığı en fazla ${MAX_TITLE_LEN} karakter olabilir` });
   }
+  return null;
+}
 
-  // Idempotency: aynı Idempotency-Key ile gelen tekrar isteklerde (çift tıklama,
-  // ağ retry'ı) yeni kampanya oluşturup tekrar ücretlendirme yapma.
-  const idemKey = (req.get('Idempotency-Key') || req.body.idempotencyKey || '').trim();
-  if (idemKey) {
-    const prev = prepareGet('SELECT campaign_id FROM idempotency_keys WHERE user_id = ? AND key = ?', [userId, idemKey]);
-    if (prev) {
-      const camp = prepareGet('SELECT status, total_count FROM campaigns WHERE id = ?', [prev.campaign_id]);
-      return res.status(200).json({
-        message: 'Bu istek daha önce alındı (idempotent tekrar)',
-        campaignId: prev.campaign_id,
-        status: camp ? camp.status : 'unknown',
-        totalQueued: camp ? camp.total_count : 0,
-        idempotent: true,
-      });
-    }
+// Kredi rezervasyonu + kampanya + alıcı kayıtları. Alıcılar RECIPIENT_INSERT_CHUNK'lık parçalar
+// halinde yazılır (uzun kilit tutmamak için). Filtersizlenen alıcılara göre kredi hesaplanır;
+// bakiye yetersizse "Yetersiz bakiye" hatalı Error fırlatılır. Dönüş {kind, ...} şeklindedir.
+function createCampaign(userId, list, { message, senderId, title, scheduledAtRaw, idemKey }) {
+  const optOutRows = prepareAll('SELECT phone FROM opt_outs WHERE user_id = ?', [userId]);
+  const optOutSet = new Set(optOutRows.map((r) => normalizePhone(r.phone)));
+  const invalidRows = prepareAll('SELECT phone FROM invalid_numbers WHERE user_id = ?', [userId]);
+  const invalidSet = new Set(invalidRows.map((r) => normalizePhone(r.phone)));
+
+  const blocked = [];
+  const invalidSkipped = [];
+  const filtered = [];
+  for (const r of list) {
+    if (optOutSet.has(r.phone)) { blocked.push(r.phone); continue; }
+    if (invalidSet.has(r.phone)) { invalidSkipped.push(r.phone); continue; }
+    filtered.push({ phone: r.phone, fullname: r.fullname || '' });
+  }
+  if (filtered.length === 0) {
+    return { kind: 'all-filtered', blocked: blocked.length, invalidSkipped: invalidSkipped.length };
   }
 
   const smsPerCredit = parseFloat(
     (prepareGet('SELECT value FROM settings WHERE key = ?', ['sms_per_credit']) || {}).value || '1'
   );
-
-  let recipientList = normalizeRecipients(recipients);
-  if (recipientList.length === 0) {
-    return res.status(400).json({ error: 'Geçerli alıcı numarası bulunamadı' });
-  }
-  if (recipientList.length > MAX_RECIPIENTS) {
-    return res.status(400).json({ error: `Tek istekte en fazla ${MAX_RECIPIENTS} alıcı gönderilebilir` });
-  }
-
-  // KVKK: SMS almayı reddedenleri (opt-out) gönderim listesinden çıkar
-  const optOutRows = prepareAll('SELECT phone FROM opt_outs WHERE user_id = ?', [userId]);
-  const optOutSet = new Set(optOutRows.map((r) => normalizePhone(r.phone)));
-  const blocked = recipientList.filter((r) => optOutSet.has(r.phone));
-  recipientList = recipientList.filter((r) => !optOutSet.has(r.phone));
-
-  // Eski/geçersiz numara: daha önce sağlayıcı hata döndürdüğü için kaydedilmiş
-  // numaralar otomatik atlanır (kişi numara değiştirmiş / hatlı kapanmış olabilir)
-  const invalidRows = prepareAll('SELECT phone FROM invalid_numbers WHERE user_id = ?', [userId]);
-  const invalidSet = new Set(invalidRows.map((r) => normalizePhone(r.phone)));
-  const invalidSkipped = recipientList.filter((r) => invalidSet.has(r.phone));
-  recipientList = recipientList.filter((r) => !invalidSet.has(r.phone));
-
-  if (recipientList.length === 0) {
-    return res.status(400).json({ error: 'Tüm alıcılar SMS almayı reddetmiş (opt-out) veya geçersiz numara kaydı var', blockedCount: blocked.length, invalidSkipped: invalidSkipped.length });
-  }
-
-  // Segment bazlı kredi: uzun/Unicode mesajlar birden fazla SMS parçasına bölünür
   const segments = Math.max(1, smsMeta(message).segments);
   const creditPerMessage = segments * smsPerCredit;
-  const maxCredits = recipientList.length * creditPerMessage;
+  const maxCredits = filtered.length * creditPerMessage;
 
-  // Zamanlanmış gönderim (opsiyonel): geçmiş/geçersiz tarih hemen gönderilir
   let scheduledAt = null;
-  if (req.body.scheduledAt) {
-    const t = new Date(req.body.scheduledAt);
+  if (scheduledAtRaw) {
+    const t = new Date(scheduledAtRaw);
     if (!isNaN(t.getTime()) && t.getTime() > Date.now()) {
       scheduledAt = t.toISOString().slice(0, 19).replace('T', ' '); // SQLite datetime formatı (UTC)
     }
   }
+  const scheduled = !!scheduledAt;
 
-  const sender = senderId || 'SMS Panel';
-
-  // Tüm gönderim için gereken krediyi baştan rezerve et (atomik):
-  // bakiye kontrolü + düşme + kampanya + alıcı kayıtları tek transaction içinde.
-  // Böylece istek anında döner, worker arka planda işler; eşzamanlı gönderimler
-  // birbirinin bakiyesini eksiye düşüremez.
+  // Tüm gönderim için gereken krediyi baştan rezerve et (atomik): bakiye kontrolü + düşme +
+  // kampanya + idempotency anahtarı tek transaction içinde. Böylece istek anında döner,
+  // eşzamanlı gönderimler birbirinin bakiyesini eksiye düşüremez.
   let campaignId;
   try {
     campaignId = transaction(() => {
@@ -145,72 +140,197 @@ router.post('/send', asyncHandler(async (req, res) => {
         e.available = current ? current.balance : 0;
         throw e;
       }
-
       prepareExecute('UPDATE users SET balance = balance - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [maxCredits, userId]);
       prepareExecute(
         'INSERT INTO balance_transactions (user_id, amount, type, description) VALUES (?, ?, ?, ?)',
-        [userId, -maxCredits, 'subtract', `Kampanya rezervasyonu (${recipientList.length} SMS)`]
+        [userId, -maxCredits, 'subtract', `Kampanya rezervasyonu (${filtered.length} SMS)`]
       );
-
       const camp = prepareExecute(
         `INSERT INTO campaigns
            (user_id, title, message, sender_id, total_count, credit_per_message, credits_reserved, status, scheduled_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [userId, title || null, message, sender, recipientList.length, creditPerMessage, maxCredits,
-          scheduledAt ? 'scheduled' : 'queued', scheduledAt]
+        [userId, title || null, message, senderId || 'SMS Panel', filtered.length, creditPerMessage, maxCredits,
+          scheduled ? 'scheduled' : 'queued', scheduledAt]
       );
       const id = camp.lastInsertRowid;
-
-      const insertRecipient = 'INSERT INTO campaign_recipients (campaign_id, phone, fullname) VALUES (?, ?, ?)';
-      for (const r of recipientList) {
-        prepareExecute(insertRecipient, [id, r.phone, r.fullname || null]);
-      }
-
-      // Idempotency anahtarını aynı transaction'da yaz: eşzamanlı ikinci istek
-      // UNIQUE ihlaline düşer, transaction geri alınır (ücret alınmaz).
       if (idemKey) {
         prepareExecute('INSERT INTO idempotency_keys (user_id, key, campaign_id) VALUES (?, ?, ?)', [userId, idemKey, id]);
       }
       return id;
     });
   } catch (err) {
-    if (err.message === 'Yetersiz bakiye') {
-      return res.status(400).json({ error: 'Yetersiz bakiye', required: err.required, available: err.available });
-    }
+    if (err.message === 'Yetersiz bakiye') throw err;
     // Eşzamanlı çift istek: anahtar başka istekçe yeni oluşturulmuş — mevcut kampanyayı döndür
     if (idemKey && err.code && err.code.startsWith('SQLITE_CONSTRAINT')) {
       const prev = prepareGet('SELECT campaign_id FROM idempotency_keys WHERE user_id = ? AND key = ?', [userId, idemKey]);
       if (prev) {
         const camp = prepareGet('SELECT status, total_count FROM campaigns WHERE id = ?', [prev.campaign_id]);
-        return res.status(200).json({
-          message: 'Bu istek daha önce alındı (idempotent tekrar)',
-          campaignId: prev.campaign_id,
-          status: camp ? camp.status : 'unknown',
-          totalQueued: camp ? camp.total_count : 0,
-          idempotent: true,
-        });
+        return { kind: 'repeated', campaignId: prev.campaign_id, status: camp ? camp.status : 'unknown', totalQueued: camp ? camp.total_count : 0 };
       }
     }
     throw err;
   }
 
-  // Worker'ı hemen tetikle (zamanlanmış değilse hemen işlemeye başlar)
-  kick();
+  // Alıcıları parçalı yaz: milyonluk listelerde tek dev transaction event loop'u uzun süre bloke eder,
+  // parçalı yazma her parçayı kısa kilitle bitirir. Parça hatalarında kampanya + rezervasyon geri alınır.
+  try {
+    const insertStmt = 'INSERT INTO campaign_recipients (campaign_id, phone, fullname) VALUES (?, ?, ?)';
+    for (let i = 0; i < filtered.length; i += RECIPIENT_INSERT_CHUNK) {
+      const slice = filtered.slice(i, i + RECIPIENT_INSERT_CHUNK);
+      transaction(() => {
+        for (const r of slice) prepareExecute(insertStmt, [campaignId, r.phone, r.fullname || null]);
+      });
+    }
+  } catch (err) {
+    transaction(() => {
+      prepareExecute('DELETE FROM campaign_recipients WHERE campaign_id = ?', [campaignId]);
+      prepareExecute('DELETE FROM campaigns WHERE id = ?', [campaignId]);
+      prepareExecute('DELETE FROM idempotency_keys WHERE campaign_id = ?', [campaignId]);
+      prepareExecute('UPDATE users SET balance = balance + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [maxCredits, userId]);
+      prepareExecute(
+        'INSERT INTO balance_transactions (user_id, amount, type, description) VALUES (?, ?, ?, ?)',
+        [userId, maxCredits, 'add', `Kampanya #${campaignId} iade (alıcı kaydı başarısız)`]
+      );
+    });
+    console.error('[send] alıcı kayıtları yazılamadı, kampanya iptal edildi:', err.message);
+    throw new Error('Alıcı kayıtları yazılamadı');
+  }
 
-  const remaining = prepareGet('SELECT balance FROM users WHERE id = ?', [userId]);
-
-  res.status(202).json({
-    message: scheduledAt
-      ? `Kampanya zamanlandı (${recipientList.length} alıcı)`
-      : `Kampanya kuyruğa alındı (${recipientList.length} alıcı)`,
+  return {
+    kind: 'ok',
     campaignId,
-    status: scheduledAt ? 'scheduled' : 'queued',
-    totalQueued: recipientList.length,
-    blockedCount: blocked.length,
+    status: scheduled ? 'scheduled' : 'queued',
+    totalQueued: filtered.length,
+    blocked: blocked.length,
     invalidSkipped: invalidSkipped.length,
     reservedCredits: maxCredits,
-    remainingBalance: remaining.balance,
+    remainingBalance: prepareGet('SELECT balance FROM users WHERE id = ?', [userId])?.balance || 0,
+    scheduled,
+  };
+}
+
+// 202 başarı yanıtını ortak biçimlendirir (hem /send hem /send/group)
+function sendCampaignResponse(res, out) {
+  return res.status(202).json({
+    message: out.scheduled
+      ? `Kampanya zamanlandı (${out.totalQueued} alıcı)`
+      : `Kampanya kuyruğa alındı (${out.totalQueued} alıcı)`,
+    campaignId: out.campaignId,
+    status: out.status,
+    totalQueued: out.totalQueued,
+    blockedCount: out.blocked,
+    invalidSkipped: out.invalidSkipped,
+    reservedCredits: out.reservedCredits,
+    remainingBalance: out.remainingBalance,
   });
+}
+
+router.post('/send', asyncHandler(async (req, res) => {
+  const { recipients } = req.body;
+  const userId = req.user.id;
+
+  const invalid = validateSendFields(req.body, res);
+  if (invalid) return invalid;
+
+  const idemKey = (req.get('Idempotency-Key') || req.body.idempotencyKey || '').trim();
+  const repeated = idempotencyRepeat(userId, idemKey);
+  if (repeated) return res.status(200).json(repeated);
+
+  const recipientList = normalizeRecipients(recipients);
+  if (recipientList.length === 0) {
+    return res.status(400).json({ error: 'Geçerli alıcı numarası bulunamadı' });
+  }
+  if (recipientList.length > MAX_RECIPIENTS) {
+    return res.status(400).json({ error: `Tek istekte en fazla ${MAX_RECIPIENTS} alıcı gönderilebilir` });
+  }
+
+  let out;
+  try {
+    out = createCampaign(userId, recipientList, {
+      message: req.body.message,
+      senderId: req.body.senderId,
+      title: req.body.title,
+      scheduledAtRaw: req.body.scheduledAt,
+      idemKey,
+    });
+  } catch (err) {
+    if (err.message === 'Yetersiz bakiye') {
+      return res.status(400).json({ error: 'Yetersiz bakiye', required: err.required, available: err.available });
+    }
+    throw err;
+  }
+
+  if (out.kind === 'all-filtered') {
+    return res.status(400).json({
+      error: 'Tüm alıcılar SMS almayı reddetmiş (opt-out) veya geçersiz numara kaydı var',
+      blockedCount: out.blocked,
+      invalidSkipped: out.invalidSkipped,
+    });
+  }
+  if (out.kind === 'repeated') return res.status(200).json(out);
+
+  kick(); // worker'ı hemen tetikle (zamanlanmış değilse hemen işlemeye başlar)
+  return sendCampaignResponse(res, out);
+}));
+
+// Rehber gruplarından server tarafında alıcı toplayarak toplu gönderim. Milyonluk listeler
+// istemciye taşınmaz; doğrudan DB'den çekilir ve parçalı yazılır (kara cuma blast senaryosu).
+router.post('/send/group', asyncHandler(async (req, res) => {
+  const userId = req.user.id;
+
+  const invalid = validateSendFields(req.body, res);
+  if (invalid) return invalid;
+
+  const idemKey = (req.get('Idempotency-Key') || req.body.idempotencyKey || '').trim();
+  const repeated = idempotencyRepeat(userId, idemKey);
+  if (repeated) return res.status(200).json(repeated);
+
+  const group = (req.body.group || '').trim();
+  const where = ['user_id = ?'];
+  const params = [userId];
+  if (group) { where.push('group_name = ?'); params.push(group); }
+
+  const rows = prepareAll(
+    `SELECT phone, fullname FROM contacts WHERE ${where.join(' AND ')} ORDER BY id ASC LIMIT ${MAX_GROUP_RECIPIENTS + 1}`,
+    params
+  );
+  if (rows.length === 0) {
+    return res.status(400).json({ error: group ? `'${group}' grubunda kişi bulunamadı` : 'Rehberde kişi bulunamadı' });
+  }
+  if (rows.length > MAX_GROUP_RECIPIENTS) {
+    return res.status(400).json({
+      error: `Tek kampanyada en fazla ${MAX_GROUP_RECIPIENTS} alıcı gönderilebilir (env MAX_GROUP_RECIPIENTS ile artırılabilir)`,
+    });
+  }
+
+  const list = rows.map((r) => ({ phone: r.phone, fullname: r.fullname || '' }));
+  let out;
+  try {
+    out = createCampaign(userId, list, {
+      message: req.body.message,
+      senderId: req.body.senderId,
+      title: req.body.title,
+      scheduledAtRaw: req.body.scheduledAt,
+      idemKey,
+    });
+  } catch (err) {
+    if (err.message === 'Yetersiz bakiye') {
+      return res.status(400).json({ error: 'Yetersiz bakiye', required: err.required, available: err.available });
+    }
+    throw err;
+  }
+
+  if (out.kind === 'all-filtered') {
+    return res.status(400).json({
+      error: 'Seçilen alıcıların tümü opt-out veya geçersiz numara listesinde',
+      blockedCount: out.blocked,
+      invalidSkipped: out.invalidSkipped,
+    });
+  }
+  if (out.kind === 'repeated') return res.status(200).json(out);
+
+  kick();
+  return sendCampaignResponse(res, out);
 }));
 
 // Tek kampanyanın anlık ilerlemesi (frontend polling için)
