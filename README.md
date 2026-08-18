@@ -15,6 +15,7 @@ Netgsm, Twilio ve Textbelt destekli, çok kullanıcılı toplu SMS yönetim pane
 - 🎯 Mesaj kişiselleştirme: `{ad}`, `{adsoyad}`, `{telefon}`
 - 📣 Kampanya kaydı ve raporlama
 - 🚫 KVKK opt-out (SMS almak istemeyenler) — gönderimde otomatik filtreleme
+- 📵 Geçersiz numara (numarası değişmiş/eski) tespiti ve otomatik filtreleme — 1M alıcılı gönderimde servis sağlayıcı hatasına dayalı otomatik kayıt, toplu doğrulama ve başarılı gönderimde otomatik temizleme
 - 👥 Kişi rehberi + CSV / vCard (.vcf) içe aktarma, numara normalizasyonu ve tekilleştirme
 - 📊 Dashboard: 14 günlük trend grafiği, sağlayıcı dağılımı
 - 📋 SMS geçmişi filtreleme + CSV dışa aktarma (Excel-Türkçe uyumlu)
@@ -100,18 +101,24 @@ server/src
 │   └── error.js          # asyncHandler, ApiError, 404 & merkezi hata yönetimi
 ├── routes/
 │   ├── auth.js           # login, register (opsiyonel), şifre değiştirme
-│   ├── sms.js            # gönderim, geçmiş, kampanya, rehber, opt-out, ayarlar
+│   ├── sms.js            # gönderim, geçmiş, kampanya, rehber, opt-out, ayarlar, invalid-numbers
+│   ├── delivery.js       # gönderim teslimat (delivery/webhook) raporları
 │   └── users.js          # admin kullanıcı yönetimi
 └── utils/
-    ├── smsProvider.js    # sağlayıcı entegrasyonları
+    ├── smsProvider.js    # sağlayıcı entegrasyonları + geçersiz numara tespiti
+    ├── sender.js         # gönderim worker'ı (otomatik invalid_numbers kaydı/temizliği)
     ├── smsMeta.js        # segment / kodlama (GSM7 vs UCS-2) hesabı
     ├── phone.js          # numara normalizasyonu + mesaj kişiselleştirme
-    └── validate.js       # input validasyonu + güvenli sayfalama
+    ├── jwtSecret.js      # JWT_SECRET üretimi / doğrulaması
+    ├── validate.js       # input validasyonu + güvenli sayfalama
+    └── error.js          # asyncHandler, ApiError, merkezi hata yönetimi
 
 client/src
 ├── pages/                # Dashboard, SendSMS, History, Campaigns, Contacts,
-│                         #   OptOuts, Templates, Users, Settings, Profile, Login
+│                         #   OptOuts, InvalidNumbers, Templates, Users, Settings, Profile, Login
 ├── components/Layout.js  # kenar menü + üst bar
+├── components/Pagination.js
+├── components/ErrorBoundary.js
 ├── context/AuthContext.js
 └── utils/                # api (axios), smsMeta (istemci tarafı sayaç)
 ```
@@ -121,5 +128,6 @@ client/src
 ## Notlar
 
 - Veritabanı ilk çalıştırmada otomatik oluşturulur; ayrı bir migration adımı yoktur.
-- Numaralar `905XXXXXXXXX` biçimine normalize edilir; rehber ve opt-out eşleştirmesi bu biçim üzerinden yapılır.
+- Numaralar `905XXXXXXXXX` biçimine normalize edilir; rehber, opt-out ve invalid-numbers eşleştirmesi bu biçim üzerinden yapılır.
+- Geçersiz numara sistemi: Gönderimde sağlayıcı "geçersiz numara" hatası dönerse numara `invalid_numbers` tablosuna otomatik yazılır ve sonraki gönderimlerde atlanır (`invalidSkipped`); numara başarıyla gönderildiğinde listeden otomatik temizlenir. Toplu doğrulama `POST /sms/invalid-numbers/validate` (tek istekte 1000 numara sınırı) ile yapılır. Kredi iadesi: başarısız gönderimlerde segment karşılığı kredi hesaba geri döner.
 - KVKK/İYS: Ticari SMS gönderiminde alıcı rızası ve opt-out yönetimi yasal sorumluluğunuzdadır. Opt-out listesi bu yükümlülüğü kolaylaştırır ancak İYS entegrasyonu ayrıca gereklidir.
