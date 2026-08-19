@@ -1,0 +1,16 @@
+# F2-B: Yedekleme konteyneri imajı. Ana uygulama imajından bağımsız; yalnızca
+# better-sqlite3 (backup.js için) taşır. Küçük ve hızlı yapı sürer; üretim
+# bağımlılıkları (express, jwt vb.) dahil edilmez.
+FROM node:22-alpine
+WORKDIR /app
+
+# better-sqlite3 native derleme için build araçları gerekir; derleme sonrası silinir
+RUN apk add --no-cache --virtual .build-deps python3 make g++ \
+    && npm init -y >/dev/null \
+    && npm install better-sqlite3@13 \
+    && apk del .build-deps
+
+COPY server/scripts ./server/scripts
+COPY docker-backup-entrypoint.sh ./entrypoint.sh
+
+ENTRYPOINT ["/bin/sh", "/app/entrypoint.sh"]

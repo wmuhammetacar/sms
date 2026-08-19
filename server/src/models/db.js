@@ -29,6 +29,8 @@ function initDB() {
       email TEXT,
       role TEXT DEFAULT 'user' CHECK(role IN ('admin', 'user')),
       balance REAL DEFAULT 0,
+      sms_per_credit REAL DEFAULT NULL,
+      balance_alert_threshold REAL DEFAULT NULL,
       is_active INTEGER DEFAULT 1,
       must_change_password INTEGER DEFAULT 0,
       token_version INTEGER DEFAULT 0,
@@ -48,7 +50,8 @@ function initDB() {
       credit_per_message REAL DEFAULT 1,
       credits_reserved REAL DEFAULT 0,
       credits_used REAL DEFAULT 0,
-      status TEXT DEFAULT 'queued' CHECK(status IN ('queued', 'processing', 'completed', 'scheduled', 'failed')),
+      status TEXT DEFAULT 'queued' CHECK(status IN ('queued', 'processing', 'completed', 'scheduled', 'failed', 'cancelled', 'paused')),
+      vars TEXT DEFAULT NULL,
       scheduled_at DATETIME,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (user_id) REFERENCES users(id)
@@ -76,6 +79,7 @@ function initDB() {
       provider TEXT DEFAULT 'textbelt',
       provider_response TEXT,
       credits_used REAL DEFAULT 0,
+      provider_msg_id TEXT DEFAULT NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (user_id) REFERENCES users(id),
       FOREIGN KEY (campaign_id) REFERENCES campaigns(id)
@@ -169,6 +173,118 @@ function initDB() {
       campaign_id INTEGER NOT NULL,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (user_id, key)
+    );
+
+    -- Tek kullanımlık doğrulama kodları (OTP): bahis sitesi kayıt/giriş/şifre akışları.
+    -- Kod düz metin saklanmaz; yalnızca sha256 özeti tutulur. Süre, deneme sayısı ve
+    -- tek kullanımlık (used) koruması doğrulama akışını sıkılaştırır.
+    CREATE TABLE IF NOT EXISTS otp_codes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      phone TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      purpose TEXT DEFAULT 'otp',
+      expires_at DATETIME NOT NULL,
+      attempts INTEGER DEFAULT 0,
+      used INTEGER DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_otp_codes_phone ON otp_codes(user_id, phone, used);
+
+    -- Entegrasyon API anahtarları: bahis sitesi gibi dış sistemler JWT yerine bu anahtarla
+    -- SMS/OTP gönderir. Anahtarın kendisi yalnız oluşturma anında döner, DB'de özeti saklanır.
+    CREATE TABLE IF NOT EXISTS api_keys (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      key_hash TEXT NOT NULL,
+      prefix TEXT NOT NULL,
+      key_tail TEXT NOT NULL,
+      is_active INTEGER DEFAULT 1,
+      scopes TEXT NOT NULL DEFAULT 'send,otp,reports,consent',
+      daily_credit_cap REAL DEFAULT 0,
+      expires_at DATETIME,
+      allowed_ips TEXT NOT NULL DEFAULT '',
+      hmac_secret TEXT,
+      last_used_at DATETIME,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
+    CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id);
+
+    -- API anahtarı günlük kredi tüketimi (kota kontrolü). day: YYYY-MM-DD (UTC).
+    CREATE TABLE IF NOT EXISTS api_key_usage (
+      api_key_id INTEGER NOT NULL,
+      day TEXT NOT NULL,
+      credits_used REAL DEFAULT 0,
+      PRIMARY KEY (api_key_id, day),
+      FOREIGN KEY (api_key_id) REFERENCES api_keys(id)
+    );
+
+    -- Rıza kayıtları (çift opt-in / KVKK-İYS): alıcının SMS onayını veya ret kaydını zaman
+    -- ve kanalıyla birlikte tutar. Opt-in, kişiyi opt_out listesinden çıkarır; opt-out ise
+    -- burada consent=0 olarak loglanır.
+    CREATE TABLE IF NOT EXISTS consent_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      phone TEXT NOT NULL,
+      channel TEXT,
+      consent INTEGER NOT NULL CHECK(consent IN (0, 1)),
+      source TEXT,
+      ip TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_consent_logs_user_phone ON consent_logs(user_id, phone);
+    CREATE INDEX IF NOT EXISTS idx_consent_logs_created ON consent_logs(created_at);
+
+    -- Kayıtlı dinamik segmentler: kişi kuralları (grup/arama/tarih/ön ek) JSON olarak tutulur;
+    -- gönderim anında contacts'tan çözülür (statik grupların aksine kural bazlı hedef).
+    CREATE TABLE IF NOT EXISTS segments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      rules TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    );
+
+    -- Webhook entegrasyonları: bahis sitesi backend'i, X-Hook-Secret ile korunan public uçtan,
+    -- kural bazlı hedefe mesaj tetikler. Tetikleyici kredi rezervasyonunu hook sahibi adına yapar.
+    CREATE TABLE IF NOT EXISTS webhooks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      secret_hash TEXT NOT NULL,
+      is_active INTEGER DEFAULT 1,
+      target_type TEXT NOT NULL DEFAULT 'segment' CHECK(target_type IN ('segment', 'group', 'numbers')),
+      target_value TEXT,
+      message TEXT NOT NULL,
+      sender_id TEXT,
+      title TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    );
+
+    -- Periyodik otomasyonlar: her interval_minutes'te hedefi tekrar gönderir. next_run_at geçenler
+    -- bir zamanlayıcı tarafından seçilir; her koşu yeni kampanya + kredi rezervasyonu açılır.
+    CREATE TABLE IF NOT EXISTS automations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      name TEXT NOT NULL,
+      target_type TEXT NOT NULL DEFAULT 'segment' CHECK(target_type IN ('segment', 'group', 'numbers')),
+      target_value TEXT,
+      message TEXT NOT NULL,
+      sender_id TEXT,
+      title TEXT,
+      interval_minutes INTEGER NOT NULL,
+      next_run_at DATETIME NOT NULL,
+      last_run_at DATETIME,
+      is_active INTEGER DEFAULT 1,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id)
     );
   `);
 

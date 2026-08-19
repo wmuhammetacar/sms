@@ -4,7 +4,7 @@ import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import Icon from '../components/Icon';
 
-const emptyForm = { username: '', password: '', fullname: '', email: '', role: 'user', balance: '0' };
+const emptyForm = { username: '', password: '', fullname: '', email: '', role: 'user', balance: '0', smsPerCredit: '' };
 
 function Users() {
   const { user: currentUser } = useAuth();
@@ -79,7 +79,11 @@ function Users() {
   const handleCreate = async (e) => {
     e.preventDefault();
     try {
-      await API.post('/users', { ...createForm, balance: parseFloat(createForm.balance) || 0 });
+      await API.post('/users', {
+        ...createForm,
+        balance: parseFloat(createForm.balance) || 0,
+        sms_per_credit: createForm.smsPerCredit === '' ? null : Number(createForm.smsPerCredit),
+      });
       toast.success('Kullanıcı oluşturuldu');
       setShowCreate(false);
       setCreateForm(emptyForm);
@@ -96,6 +100,7 @@ function Users() {
         fullname: editUser.fullname,
         email: editUser.email,
         role: editUser.role,
+        sms_per_credit: editUser.sms_per_credit === '' || editUser.sms_per_credit == null ? null : Number(editUser.sms_per_credit),
       });
       toast.success('Kullanıcı güncellendi');
       setEditUser(null);
@@ -154,6 +159,7 @@ function Users() {
                     <th>E-posta</th>
                     <th>Rol</th>
                     <th>Bakiye</th>
+                    <th>Fiyat</th>
                     <th>Durum</th>
                     <th>Tarih</th>
                     <th>İşlemler</th>
@@ -167,6 +173,9 @@ function Users() {
                       <td>{u.email || '-'}</td>
                       <td><span className={`badge ${u.role === 'admin' ? 'badge-accent' : 'badge-warning'}`}>{u.role}</span></td>
                       <td style={{ fontWeight: 700, color: 'var(--accent)' }}>{u.balance} SMS</td>
+                      <td style={{ fontSize: 13 }}>
+                        {u.sms_per_credit ? `${u.sms_per_credit} kredi/SMS` : <span className="form-hint">küresel</span>}
+                      </td>
                       <td>
                         <span className={`badge ${u.is_active ? 'badge-success' : 'badge-danger'}`}>
                           {u.is_active ? 'Aktif' : 'Pasif'}
@@ -237,6 +246,10 @@ function Users() {
                   <input className="form-input" type="number" min="0" value={createForm.balance} onChange={(e) => setCreateForm({ ...createForm, balance: e.target.value })} />
                 </div>
               </div>
+              <div className="form-group">
+                <label className="form-label">SMS Başına Kredi (boş = küresel ayar)</label>
+                <input className="form-input" type="number" min="0" step="0.1" value={createForm.smsPerCredit} onChange={(e) => setCreateForm({ ...createForm, smsPerCredit: e.target.value })} placeholder="küresel" />
+              </div>
               <div className="modal-actions">
                 <button type="button" className="btn btn-secondary" onClick={() => setShowCreate(false)}>İptal</button>
                 <button type="submit" className="btn btn-primary">Oluştur</button>
@@ -265,6 +278,18 @@ function Users() {
                   <option value="user">Kullanıcı</option>
                   <option value="admin">Admin</option>
                 </select>
+              </div>
+              <div className="form-group">
+                <label className="form-label">SMS Başına Kredi (boş = küresel ayar)</label>
+                <input
+                  className="form-input"
+                  type="number"
+                  min="0"
+                  step="0.1"
+                  value={editUser.sms_per_credit ?? ''}
+                  onChange={(e) => setEditUser({ ...editUser, sms_per_credit: e.target.value })}
+                  placeholder="küresel"
+                />
               </div>
               <div className="modal-actions">
                 <button type="button" className="btn btn-secondary" onClick={() => setEditUser(null)}>İptal</button>

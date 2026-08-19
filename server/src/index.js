@@ -7,13 +7,26 @@ const path = require('path');
 
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
+// Dosya yükleme/import akışları için uploads dizinini başlatmada oluştur.
+const fs = require('fs');
+const uploadsDir = path.join(__dirname, '..', 'uploads');
+fs.mkdirSync(uploadsDir, { recursive: true });
+
 const { initDB, getDB } = require('./models/db');
 const { startWorker, stopWorkerAndWait } = require('./utils/sender');
+const { startAutomationTicker, stopAutomationTicker } = require('./utils/automation');
 const { notFound, errorHandler } = require('./middleware/error');
+const { metricsMiddleware, snapshot } = require('./utils/metrics');
+const { startDLRPoller, stopDLRPoller } = require('./utils/dlr');
+const log = require('./utils/logger');
 const authRoutes = require('./routes/auth');
 const smsRoutes = require('./routes/sms');
 const userRoutes = require('./routes/users');
 const deliveryRoutes = require('./routes/delivery');
+const otpRoutes = require('./routes/otp');
+const integrationsRoutes = require('./routes/integrations');
+const consentRoutes = require('./routes/consent');
+const reportsRoutes = require('./routes/reports');
 
 const app = express();
 const PORT = process.env.PORT || 5001;
@@ -41,6 +54,9 @@ app.use('/api', rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Çok fazla istek, lütfen daha sonra tekrar deneyin.' },
+  // Health check / Docker healthcheck probları genel limitten muaftır (aşırı istek
+  // koruması darboğazında monitoring isabet etmesin diye).
+  skip: (req) => req.path === '/health',
 }));
 
 // Giriş ve kayıt için sıkı limit (brute-force koruması)
@@ -63,11 +79,38 @@ const sendLimiter = rateLimit({
   message: { error: 'Çok fazla gönderim isteği, lütfen 1 dakika sonra tekrar deneyin.' },
 });
 
+// OTP uçları için ayrı limit: bozuk/buggy istemcinin IP başına OTP fırtınasıyla hem
+// sağlayıcıya hem bakiyeye yüklenmesini engeller (kota ayrıca anahtar düzeyinde işler).
+const otpLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: parseInt(process.env.OTP_RATE_LIMIT_MAX || '30', 10),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Çok fazla OTP isteği, lütfen 1 dakika sonra tekrar deneyin.' },
+});
+
+// Webhook tetikleyicisi için limit: X-Hook-Secret doğru olsa bile kötü amaçlı/buggy çağrı
+// kampanya + kredi rezervasyonu açabileceğinden IP per-context sınır uygulanır.
+const hookLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: parseInt(process.env.HOOK_RATE_LIMIT_MAX || '30', 10),
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Çok fazla webhook tetiklemesi, lütfen 1 dakika sonra tekrar deneyin.' },
+});
+
 // Gövde limiti env ile açılabilir (toplu kişi/numara yüklemesi gibi büyük JSON akışları için)
-app.use(express.json({ limit: process.env.BODY_LIMIT || '2mb' }));
+// HMAC imzalı isteklerde deterministik imza için ham gövdeyi express.json'un verify
+// callback'iyle yakalarız (gövdeyi ikinci kez okumaz; body-parser'ı bozmaz).
+app.use(express.json({
+  limit: process.env.BODY_LIMIT || '2mb',
+  verify: (req, res, buf) => { req.rawBody = buf.toString('utf8'); },
+}));
 app.use(express.urlencoded({ extended: true })); // Twilio gibi form-encoded callback'ler için
 
-app.use('/uploads', express.static(path.join(__dirname, '..', 'uploads')));
+app.use(metricsMiddleware); // F2-A: /api istek ölçümü (yanıt sonrası kaydeder)
+
+app.use('/uploads', express.static(uploadsDir));
 
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/register', authLimiter);
@@ -75,12 +118,47 @@ app.use('/api/auth', authRoutes);
 // Sağlayıcı teslim (delivery) raporları (Twilio status callback'i) — auth'suz, best-effort.
 // /api/sms'in auth middleware'inden ÖNCE bağlanır, yoksa 401'e takılır.
 app.use('/api/sms/delivery', deliveryRoutes);
+// Bahis sitesi entegrasyon katmanı: OTP, rıza ve raporlama uçları /api/sms ALTINDA ama
+// /api/sms'ten ÖNCE mount edilir. Aksi halde sms router'ının requireScope('send')'i bu
+// alt yolları (yalnız otp/reports/consent yetkili anahtarlar için) yanlış engeller.
+app.use('/api/sms/otp', otpLimiter);
+app.use('/api/sms/otp', otpRoutes);
+app.use('/api/sms/consent', consentRoutes);
+app.use('/api/sms/reports', reportsRoutes);
 app.use('/api/sms/send', sendLimiter);
 app.use('/api/sms', smsRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/integrations/hooks', hookLimiter);
+app.use('/api/integrations', integrationsRoutes);
 
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', time: new Date().toISOString() });
+  // Gelişmiş sağlık kontrolü: DB bağlantısı, worker durumu, kuyruk derinliği
+  let dbOk = false;
+  let queueDepth = 0;
+  try {
+    const db = getDB();
+    db.prepare('SELECT 1').get();
+    dbOk = true;
+    const q = db.prepare("SELECT COUNT(*) AS c FROM campaigns WHERE status IN ('queued', 'processing', 'scheduled')").get();
+    queueDepth = q?.c || 0;
+  } catch (e) { /* DB erişilemez */ }
+
+  const status = dbOk ? 'ok' : 'degraded';
+  res.status(dbOk ? 200 : 503).json({
+    status,
+    time: new Date().toISOString(),
+    uptime: Math.round(process.uptime()),
+    db: dbOk ? 'connected' : 'unreachable',
+    queueDepth,
+    memoryMB: Math.round(process.memoryUsage().rss / 1024 / 1024),
+  });
+});
+
+// F2-A: operasyonel metrikler — yönetici kimliğiyle (JWT). Snapshot, metrik middleware'i
+// /api istekleri için kaydettiği verileri döndürür.
+const { authMiddleware, adminMiddleware } = require('./middleware/auth');
+app.get('/api/metrics', authMiddleware, adminMiddleware, (req, res) => {
+  res.json(snapshot());
 });
 
 if (process.env.NODE_ENV === 'production') {
@@ -129,6 +207,10 @@ initDB().then(() => {
   });
   // Arka plan gönderim işçisini başlat (yeniden başlatmada yarım kalan kampanyaları devam ettirir)
   startWorker();
+  // Periyodik otomasyon zamanlayıcısını başlat
+  startAutomationTicker();
+  // Netgsm DLR (teslimat raporu) poller'ını başlat (NETGSM_DLR_ENABLED=true ise)
+  startDLRPoller();
   // Periyodik bakımı başlat
   startMaintenance();
 }).catch((err) => {
@@ -138,8 +220,10 @@ initDB().then(() => {
 
 // Graceful shutdown: devam eden gönderimleri bitir, sunucuyu ve DB'yi düzgünce kapat
 function shutdown(signal) {
-  console.log(`\n${signal} alındı, kapatılıyor...`);
+  log.info(`${signal} alındı, kapatılıyor...`);
   stopMaintenance();
+  stopAutomationTicker();
+  stopDLRPoller();
   Promise.race([stopWorkerAndWait(), new Promise((r) => setTimeout(r, 10000))])
     .then(() => {
       if (server) {

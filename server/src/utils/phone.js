@@ -10,11 +10,13 @@ function normalizePhone(raw) {
 }
 
 // Mesaj içindeki {ad}, {isim}, {fullname} gibi yer tutucuları kişiye göre doldurur.
-function personalize(message, contact = {}) {
+// extraVars: webhook/otomasyon payload'ından gelen ek değişkenler (ör. {bonus_kod}, {bakiye}).
+// Tek geçişte tüm {anahtar} kalıpları çözülür; bilinmeyen anahtarlar olduğu gibi bırakılır.
+function personalize(message, contact = {}, extraVars = {}) {
   if (!message) return '';
   const name = contact.fullname || contact.name || '';
   const firstName = name.trim().split(/\s+/)[0] || '';
-  const values = {
+  const builtIn = {
     ad: firstName,
     isim: firstName,
     adsoyad: name,
@@ -22,9 +24,20 @@ function personalize(message, contact = {}) {
     isimsoyisim: name,
     telefon: contact.phone || '',
   };
+  // Ek değişkenleri küçük harfe normalize et (case-insensitive eşleşme)
+  const extras = {};
+  if (extraVars && typeof extraVars === 'object') {
+    for (const [k, v] of Object.entries(extraVars)) {
+      if (v !== null && v !== undefined && (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')) {
+        extras[k.toLowerCase()] = String(v);
+      }
+    }
+  }
   return message.replace(/\{(\w+)\}/g, (match, key) => {
     const k = key.toLowerCase();
-    return Object.prototype.hasOwnProperty.call(values, k) ? values[k] : match;
+    if (Object.prototype.hasOwnProperty.call(builtIn, k)) return builtIn[k];
+    if (Object.prototype.hasOwnProperty.call(extras, k)) return extras[k];
+    return match;
   });
 }
 

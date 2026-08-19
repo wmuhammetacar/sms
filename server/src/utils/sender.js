@@ -106,6 +106,7 @@ async function prepareRecipient(campaign, recipient, sendFn) {
     ok: !!result.success,
     cpm: campaign.credit_per_message,
     provider: result.provider,
+    providerMsgId: result.providerMsgId || null,
     responseJson: buildResponseJson(!!result.success, result),
     message,
     invalidRegister: !result.success && isInvalidNumberError(result),
@@ -126,8 +127,8 @@ function persistResults(results = []) {
 
     for (const r of results) {
       prepareExecute(
-        'INSERT INTO sms_logs (user_id, campaign_id, recipient, message, sender_id, status, provider, provider_response, credits_used) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [r.userId, r.campaignId, r.phone, r.message, r.senderId, r.ok ? 'sent' : 'failed', r.provider, r.responseJson, r.ok ? r.cpm : 0]
+        'INSERT INTO sms_logs (user_id, campaign_id, recipient, message, sender_id, status, provider, provider_response, credits_used, provider_msg_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [r.userId, r.campaignId, r.phone, r.message, r.senderId, r.ok ? 'sent' : 'failed', r.provider, r.responseJson, r.ok ? r.cpm : 0, r.providerMsgId || null]
       );
       prepareExecute('UPDATE campaign_recipients SET status = ? WHERE id = ?', [r.ok ? 'sent' : 'failed', r.recipientId]);
 
@@ -185,6 +186,13 @@ async function processCampaign(campaign, sendFn = sendSMS) {
   const fresh = prepareGet('SELECT * FROM campaigns WHERE id = ?', [campaign.id]);
 
   for (;;) {
+    // İptal/duraklatma kontrolü: her batch arasında kampanya durumunu kontrol et.
+    // Başka bir istek kampanyayı iptal/duraklatmışsa işlemeyi durdur.
+    const currentStatus = prepareGet('SELECT status FROM campaigns WHERE id = ?', [fresh.id]);
+    if (currentStatus && (currentStatus.status === 'cancelled' || currentStatus.status === 'paused')) {
+      break;
+    }
+
     const pending = prepareAll(
       "SELECT * FROM campaign_recipients WHERE campaign_id = ? AND status = 'pending' LIMIT ?",
       [fresh.id, BATCH]
@@ -193,6 +201,10 @@ async function processCampaign(campaign, sendFn = sendSMS) {
 
     const batch = [];
     for (let i = 0; i < pending.length; i += CONCURRENCY) {
+      // Chunk arasında da iptal kontrolü (büyük batch'lerde hızlı tepki)
+      const midCheck = prepareGet('SELECT status FROM campaigns WHERE id = ?', [fresh.id]);
+      if (midCheck && (midCheck.status === 'cancelled' || midCheck.status === 'paused')) break;
+
       const chunk = pending.slice(i, i + CONCURRENCY);
       batch.push(...(await Promise.all(chunk.map((r) => prepareRecipient(fresh, r, sendFn)))));
     }
@@ -208,7 +220,26 @@ async function processCampaign(campaign, sendFn = sendSMS) {
     }
   }
 
-  prepareExecute("UPDATE campaigns SET status = 'completed' WHERE id = ?", [campaign.id]);
+  // Kampanya tamamlandı veya iptal/duraklatıldı — final durumu belirle
+  const finalStatus = prepareGet('SELECT status FROM campaigns WHERE id = ?', [campaign.id]);
+  if (finalStatus && finalStatus.status === 'cancelled') {
+    // İptal: kalan rezerve krediyi iade et
+    const camp = prepareGet('SELECT credits_reserved, credits_used, user_id FROM campaigns WHERE id = ?', [campaign.id]);
+    if (camp) {
+      const refund = Math.max(0, camp.credits_reserved - camp.credits_used);
+      if (refund > 0) {
+        transaction(() => {
+          prepareExecute('UPDATE users SET balance = balance + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [refund, camp.user_id]);
+          prepareExecute(
+            'INSERT INTO balance_transactions (user_id, amount, type, description) VALUES (?, ?, ?, ?)',
+            [camp.user_id, refund, 'add', `Kampanya #${campaign.id} iptal iadesi`]
+          );
+        });
+      }
+    }
+  } else if (!finalStatus || finalStatus.status !== 'paused') {
+    prepareExecute("UPDATE campaigns SET status = 'completed' WHERE id = ?", [campaign.id]);
+  }
 }
 
 // Zamanı gelmiş (queued/processing/scheduled) kampanyaları en eskiden yeniye, CAMPAIGN_CONCURRENCY

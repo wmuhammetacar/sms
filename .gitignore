@@ -5,5 +5,7 @@ sms_panel.db-wal
 sms_panel.db-shm
 sms_panel.db.bak
 *.db.bak
+*.log
 client/build
 backups
+server/uploads

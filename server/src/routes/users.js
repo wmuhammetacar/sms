@@ -10,7 +10,7 @@ const router = express.Router();
 router.use(authMiddleware);
 router.use(adminMiddleware);
 
-const USER_FIELDS = 'id, username, fullname, email, role, balance, is_active, created_at';
+const USER_FIELDS = 'id, username, fullname, email, role, balance, sms_per_credit, is_active, created_at';
 
 router.get('/', (req, res) => {
   const { page, limit, offset } = parsePagination(req.query);
@@ -43,6 +43,13 @@ router.post('/', (req, res) => {
   const email = req.body.email && req.body.email.trim() !== '' ? requireEmail(req.body.email) : null;
   const role = req.body.role === 'admin' ? 'admin' : 'user';
   const balance = Number.isFinite(Number(req.body.balance)) && Number(req.body.balance) >= 0 ? Number(req.body.balance) : 0;
+  let smsPerCredit = null;
+  if (req.body.sms_per_credit !== undefined && req.body.sms_per_credit !== null) {
+    smsPerCredit = Number(req.body.sms_per_credit);
+    if (!Number.isFinite(smsPerCredit) || smsPerCredit < 0) {
+      throw new ApiError(400, 'sms_per_credit pozitif bir sayı olmalı (boş = global ayar)');
+    }
+  }
 
   if (prepareGet('SELECT id FROM users WHERE username = ?', [username])) {
     throw new ApiError(409, 'Bu kullanıcı adı zaten kullanılıyor');
@@ -50,12 +57,12 @@ router.post('/', (req, res) => {
 
   const hashed = bcrypt.hashSync(password, 10);
   const info = prepareExecute(
-    'INSERT INTO users (username, password, fullname, email, role, balance) VALUES (?, ?, ?, ?, ?, ?)',
-    [username, hashed, fullname, email, role, balance]
+    'INSERT INTO users (username, password, fullname, email, role, balance, sms_per_credit) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [username, hashed, fullname, email, role, balance, smsPerCredit]
   );
 
   audit(req.user.id, 'user.create', info.lastInsertRowid, `Kullanıcı: ${username}`, req.ip);
-  res.status(201).json({ id: info.lastInsertRowid, username, fullname, email, role, balance });
+  res.status(201).json({ id: info.lastInsertRowid, username, fullname, email, role, balance, sms_per_credit: smsPerCredit });
 });
 
 // Kullanıcı bilgilerini düzenleme (ad, e-posta, rol)
@@ -87,6 +94,18 @@ router.put('/:id', (req, res) => {
   if (emailProvided) {
     sets.push('email = ?');
     params.push(email);
+  }
+  // sms_per_credit: gönderilirse güncelle (null = global ayarı kullan). Numara geçersizse 400.
+  if (req.body.sms_per_credit !== undefined) {
+    let spc = null;
+    if (req.body.sms_per_credit !== null && req.body.sms_per_credit !== '') {
+      spc = Number(req.body.sms_per_credit);
+      if (!Number.isFinite(spc) || spc < 0) {
+        throw new ApiError(400, 'sms_per_credit pozitif bir sayı olmalı (boş = global ayar)');
+      }
+    }
+    sets.push('sms_per_credit = ?');
+    params.push(spc);
   }
   sets.push('role = ?');
   params.push(role, req.params.id);

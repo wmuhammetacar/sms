@@ -1,26 +1,51 @@
 const fetch = require('node-fetch');
 const twilio = require('twilio');
 
-async function sendSMS(phone, message, senderId) {
-  const provider = process.env.SMS_PROVIDER || 'textbelt';
+// Çoklu sağlayıcı yönlendirmesi (failover): SMS_PROVIDER_ORDER virgülle ayrılmış öncelik
+// sırasıdır (ör. "netgsm,textbelt"). Önceki sağlayıcı "geçici" hatayla düşerse (ağ/hız/HTTP
+// 5xx) sıradaki sağlayıcıya düşülür. "Kalıcı" hatalar (geçersiz numara, bloke gönderici) diğer
+// sağlayıcıda da düzelmeyeceği için failover denenmez. Başarısız son denemedeki sonuç döner.
+const PROVIDER_ORDER = () =>
+  (process.env.SMS_PROVIDER_ORDER || process.env.SMS_PROVIDER || 'textbelt')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 
-  let result;
-  switch (provider) {
-    case 'twilio':
-      result = await sendWithTwilio(phone, message, senderId);
-      break;
-    case 'netgsm':
-      result = await sendWithNetgsm(phone, message, senderId);
-      break;
-    case 'mock':
-      result = await sendWithMock(phone, message, senderId);
-      break;
-    case 'textbelt':
-    default:
-      result = await sendWithTextBelt(phone, message, senderId);
-      break;
+async function sendSMS(phone, message, senderId) {
+  const order = PROVIDER_ORDER();
+
+  let lastResult = null;
+  for (const provider of order) {
+    let result;
+    let fn;
+    switch (provider) {
+      case 'twilio': fn = () => sendWithTwilio(phone, message, senderId); break;
+      case 'netgsm': fn = () => sendWithNetgsm(phone, message, senderId); break;
+      case 'mock': fn = () => sendWithMock(phone, message, senderId); break;
+      case 'textbelt':
+      default: fn = () => sendWithTextBelt(phone, message, senderId); break;
+    }
+    try {
+      result = await fn();
+    } catch (err) {
+      // Sağlayıcının kendisi throw ettiyse (nadir) geçici hata say — sıradakine geç.
+      result = { success: false, message: `Sağlayıcı hatası: ${err.message}`, permanent: false };
+    }
+
+    if (result.success) {
+      return { provider, ...result };
+    }
+    lastResult = { provider, ...result };
+    // Kalıcı hata (geçersiz numara, bloke gönderici vb.): başka sağlayıcıda da düzelmez,
+    // failover mantığına girmek anlamsız. Sonucu hemen döndür.
+    if (result.permanent) {
+      return lastResult;
+    }
+    // Geçici hata: sıradaki sağlayıcıyı dene.
   }
-  return { provider, ...result };
+
+  // Tüm sıra geçici hatayla tamamlanırsa son sonucu raporla.
+  return lastResult || { provider: 'textbelt', success: false, message: 'Gönderim sağlayıcısı tanımsız', permanent: false };
 }
 
 async function sendWithTextBelt(phone, message, senderId) {
@@ -194,10 +219,15 @@ async function sendWithNetgsm(phone, message, senderId) {
     const text = await response.text();
 
     if (text.startsWith('00') || text.startsWith('01') || text.startsWith('02')) {
+      // Yanıt biçimi: "KOD BULKID" (ör. "00 12345678"); bulk ID DLR sorgusunda kullanılır.
+      const parts = text.trim().split(/\s+/);
+      const code = parts[0];
+      const bulkId = parts.length > 1 ? parts.slice(1).join(' ').trim() : null;
       return {
         success: true,
         message: 'SMS Netgsm üzerinden gönderildi',
-        providerResponse: { code: text.trim() },
+        providerResponse: { code, bulkId },
+        providerMsgId: bulkId || null,
       };
     } else {
       const code = text.trim();

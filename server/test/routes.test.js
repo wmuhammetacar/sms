@@ -17,7 +17,12 @@ const db = require('../src/models/db');
 const express = require('express');
 const authRoutes = require('../src/routes/auth');
 const smsRoutes = require('../src/routes/sms');
+const userRoutes = require('../src/routes/users');
 const deliveryRoutes = require('../src/routes/delivery');
+const otpRoutes = require('../src/routes/otp');
+const integrationsRoutes = require('../src/routes/integrations');
+const consentRoutes = require('../src/routes/consent');
+const reportsRoutes = require('../src/routes/reports');
 const { notFound, errorHandler } = require('../src/middleware/error');
 
 let server;
@@ -31,9 +36,15 @@ test.before(async () => {
   app.use(express.json({ limit: '2mb' }));
   app.use(express.urlencoded({ extended: true }));
   app.use('/api/auth', authRoutes);
-  // index.js'teki sırayla: delivery, auth middleware'inden önce
+  // index.js'teki sırayla: delivery, otp, consent, reports /api/sms'ten önce gelir
+  // (sms router'ının scope middleware'i alt yolları gölgelemesin).
   app.use('/api/sms/delivery', deliveryRoutes);
+  app.use('/api/sms/otp', otpRoutes);
+  app.use('/api/sms/consent', consentRoutes);
+  app.use('/api/sms/reports', reportsRoutes);
   app.use('/api/sms', smsRoutes);
+  app.use('/api/users', userRoutes);
+  app.use('/api/integrations', integrationsRoutes);
   app.use(notFound);
   app.use(errorHandler);
   server = app.listen(0, () => {
@@ -364,4 +375,176 @@ test('invalid-numbers: ekle / listele / sil / gönderimde otomatik atla', async 
   assert.equal(send.status, 202);
   assert.equal(send.data.totalQueued, 1);      // geçersiz olan atlandı
   assert.equal(send.data.invalidSkipped, 1);
+});
+
+test('OTP: kod gönder, doğru/yanlış doğrulama, tek kullanımlık ve cooldown', async () => {
+  const login = await api('POST', '/api/auth/login', { username: 'admin', password: 'admin123' });
+  const token = login.data.token;
+  db.prepareExecute('UPDATE users SET balance = balance + 1000 WHERE username = ?', ['admin']);
+
+  const sendRes = await api('POST', '/api/sms/otp/send', { phone: '05551234455' }, token);
+  assert.equal(sendRes.status, 200);
+  assert.ok(sendRes.data.ok === true);
+
+  const row = db.prepareGet("SELECT code_hash FROM otp_codes WHERE phone = '905551234455' ORDER BY id DESC LIMIT 1");
+  assert.ok(row && /^[0-9a-f]{64}$/.test(row.code_hash)); // sha256 özeti, düz metin DEĞİL
+
+  // Beyaz kutu: bilinen bir kodu doğrudan hash'leyerek aktif kod kaydı oluştur, doğrula.
+  const crypto = require('crypto');
+  const user = db.prepareGet("SELECT id FROM users WHERE username = 'admin'");
+  const knownCode = '123456';
+  const exp = new Date(Date.now() + 600000).toISOString().slice(0, 19).replace('T', ' ');
+  db.prepareExecute(
+    'INSERT INTO otp_codes (user_id, phone, code_hash, purpose, expires_at, attempts, used) VALUES (?, ?, ?, ?, ?, 0, 0)',
+    [user.id, '905551234567', crypto.createHash('sha256').update(knownCode).digest('hex'), 'verify_test', exp]
+  );
+
+  const wrong = await api('POST', '/api/sms/otp/verify', { phone: '05551234567', code: '000000', purpose: 'verify_test' }, token);
+  assert.equal(wrong.status, 400);
+  assert.equal(wrong.data.verified, false);
+
+  const right = await api('POST', '/api/sms/otp/verify', { phone: '05551234567', code: knownCode, purpose: 'verify_test' }, token);
+  assert.equal(right.status, 200);
+  assert.equal(right.data.verified, true);
+
+  // Tek kullanımlık: aynı kod ikinci kez kullanamaz
+  const reuse = await api('POST', '/api/sms/otp/verify', { phone: '05551234567', code: knownCode, purpose: 'verify_test' }, token);
+  assert.equal(reuse.status, 400);
+
+  // Cooldown: kısa süre içinde ikinci gönderim 429
+  const send2 = await api('POST', '/api/sms/otp/send', { phone: '05551234455' }, token);
+  assert.equal(send2.status, 429);
+});
+
+test('API anahtarı: oluştur, listele, dış sistem gibi kullan (JWT yerine), iptal', async () => {
+  const login = await api('POST', '/api/auth/login', { username: 'admin', password: 'admin123' });
+  const token = login.data.token;
+
+  const created = await api('POST', '/api/integrations/keys', { name: 'Bahis Sistemi' }, token);
+  assert.equal(created.status, 201);
+  assert.ok(created.data.key);
+  assert.ok(created.data.key.includes('_'));
+
+  const list = await api('GET', '/api/integrations/keys', null, token);
+  assert.equal(list.status, 200);
+  assert.equal(list.data.length, 1);
+  assert.equal(list.data[0].name, 'Bahis Sistemi');
+  assert.ok(!list.data[0].key); // tam anahtar listelenmez
+
+  // Anahtar ile gezinti (JWT yok): /api/sms/history kimliksiz değil; anahtarla çağrılır
+  const keyAuth = { Authorization: `Bearer ${created.data.key}` };
+  const hist = await api('GET', '/api/sms/history', null, null, keyAuth);
+  assert.equal(hist.status, 200);
+
+  // Anahtarla send/group gibi işlemler de yapılabilmeli
+  db.prepareExecute('UPDATE users SET balance = balance + 1000 WHERE username = ?', ['admin']);
+  await api('POST', '/api/sms/contacts/bulk', { contacts: [{ phone: '05319990001', fullname: 'Hedef', group_name: 'Ent' }] }, token);
+  const groupSend = await api('POST', '/api/sms/send/group', { group: 'Ent', message: 'Hook testi' }, null, keyAuth);
+  assert.equal(groupSend.status, 202);
+
+  const revoke = await api('POST', `/api/integrations/keys/${created.data.id}/revoke`, null, token);
+  assert.equal(revoke.status, 200);
+  const after = await api('GET', '/api/integrations/keys', null, token);
+  assert.equal(after.data[0].is_active, 0);
+});
+
+test('webhook: oluştur (secret döner), trigger et, yanlış secret 401', async () => {
+  const login = await api('POST', '/api/auth/login', { username: 'admin', password: 'admin123' });
+  const token = login.data.token;
+  db.prepareExecute('UPDATE users SET balance = balance + 5000 WHERE username = ?', ['admin']);
+  await api('POST', '/api/sms/contacts/bulk', { contacts: [{ phone: '05312220001', fullname: 'W1', group_name: 'HookGrup' }] }, token);
+
+  const created = await api('POST', '/api/integrations/webhooks', {
+    name: 'Yeni Bahis Uyarısı',
+    target_type: 'group',
+    target_value: 'HookGrup',
+    message: 'Yeni oran: {ad} bonusu',
+    sender_id: 'X',
+  }, token);
+  assert.equal(created.status, 201);
+  assert.ok(created.data.secret);
+
+  const badSecret = await api('POST', `/api/integrations/hooks/${created.data.id}/trigger`, { message: 'x' }, null, { 'X-Hook-Secret': 'YANLIS' });
+  assert.equal(badSecret.status, 401);
+
+  const hookHeaders = { 'X-Hook-Secret': created.data.secret };
+  const triggered = await api('POST', `/api/integrations/hooks/${created.data.id}/trigger`, {}, null, hookHeaders);
+  assert.equal(triggered.status, 202);
+  assert.equal(triggered.data.totalQueued, 1);
+  assert.ok(triggered.data.campaignId);
+
+  // Idempotency anahtarı tekrar tetikte çifte kampanya açmamalı
+  const key = `hook_idem_${Date.now()}`;
+  const h1 = await api('POST', `/api/integrations/hooks/${created.data.id}/trigger`, {}, null, { ...hookHeaders, 'Idempotency-Key': key });
+  const h2 = await api('POST', `/api/integrations/hooks/${created.data.id}/trigger`, {}, null, { ...hookHeaders, 'Idempotency-Key': key });
+  assert.equal(h1.status, 202);
+  assert.equal(h2.status, 200);
+  assert.equal(h2.data.campaignId, h1.data.campaignId);
+});
+
+test('segmentler: oluştur (kural), say, gönder, sil; kural boşsa 400', async () => {
+  const login = await api('POST', '/api/auth/login', { username: 'admin', password: 'admin123' });
+  const token = login.data.token;
+  db.prepareExecute('UPDATE users SET balance = balance + 5000 WHERE username = ?', ['admin']);
+
+  // Rehbere iki kişi ekle (biri segment grubunda; ad özgün: testler arası çakışma olmasın)
+  const gname = `Seg${Date.now() % 100000}`;
+  await api('POST', '/api/sms/contacts/bulk', {
+    contacts: [
+      { phone: '05313330001', fullname: 'Ali', group_name: gname },
+      { phone: '05313330002', fullname: 'Veli', group_name: 'Normal' },
+    ],
+  }, token);
+
+  const create = await api('POST', '/api/sms/segments', { name: 'Segment Müşteriler', group: gname }, token);
+  assert.equal(create.status, 201);
+  assert.equal(create.data.count, 1);
+  const segId = create.data.id;
+
+  const listSeg = await api('GET', '/api/sms/segments', null, token);
+  assert.equal(listSeg.data.length, 1);
+
+  const count = await api('POST', '/api/sms/segments/count', { group: gname }, token);
+  assert.equal(count.data.count, 1);
+
+  const send = await api('POST', '/api/sms/send/segment', { segmentId: segId, message: 'VIP fırsatı' }, token);
+  assert.equal(send.status, 202);
+  assert.equal(send.data.totalQueued, 1);
+
+  // Kural verilmeden gönderim 400
+  const noRules = await api('POST', '/api/sms/send/segment', { message: 'x' }, token);
+  assert.equal(noRules.status, 400);
+
+  const del = await api('DELETE', `/api/sms/segments/${segId}`, null, token);
+  assert.equal(del.status, 200);
+});
+
+test('rıza: opt-in kaydı / opt-out otomatik log, consent listesi', async () => {
+  const login = await api('POST', '/api/auth/login', { username: 'admin', password: 'admin123' });
+  const token = login.data.token;
+
+  const optout = await api('POST', '/api/sms/opt-outs', { phone: '05551118888' }, token);
+  assert.equal(optout.status, 201);
+  const log = db.prepareGet("SELECT * FROM consent_logs WHERE phone = '905551118888' ORDER BY id DESC LIMIT 1");
+  assert.ok(log && log.consent === 0);
+
+  const optin = await api('POST', '/api/sms/consent', { phone: '05551118888', consent: 1, channel: 'web' }, token);
+  assert.equal(optin.status, 201);
+  const optOutRow = db.prepareGet("SELECT id FROM opt_outs WHERE user_id = ? AND phone = '905551118888'", [db.prepareGet("SELECT id FROM users WHERE username='admin'").id]);
+  assert.ok(!optOutRow); // opt-in kişiyi opt-out listesinden çıkardı
+
+  const list = await api('GET', '/api/sms/consent', null, token);
+  assert.equal(list.data.total >= 2, true);
+});
+
+test('raporlar: overview sağlayıcı/maliyet/günlük özeti döndürür', async () => {
+  const login = await api('POST', '/api/auth/login', { username: 'admin', password: 'admin123' });
+  const token = login.data.token;
+
+  const report = await api('GET', '/api/sms/reports/overview', null, token);
+  assert.equal(report.status, 200);
+  assert.ok(report.data.totals);
+  assert.ok(Array.isArray(report.data.providers));
+  assert.equal(report.data.daily.length, 30);
+  assert.ok(Array.isArray(report.data.topCampaigns));
 });

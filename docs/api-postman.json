@@ -1,0 +1,74 @@
+{
+  "info": {
+    "name": "SMS Panel API",
+    "_postman_id": "sms-panel-api",
+    "description": "Bahis sitesi SMS paneli — API anahtarı ve JWT güvenlik akışları.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:5001/api" },
+    { "key": "adminJwt", "value": "" },
+    { "key": "apiKey", "value": "" },
+    { "key": "hookSecret", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Auth",
+      "item": [
+        { "name": "Login",
+          "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "url": "{{baseUrl}}/auth/login", "body": { "mode": "raw", "raw": "{ \"username\": \"admin\", \"password\": \"admin123\" }" } } },
+        { "name": "Me",
+          "request": { "method": "GET", "header": [{ "key": "Authorization", "value": "Bearer {{adminJwt}}" }], "url": "{{baseUrl}}/auth/me" } }
+      ]
+    },
+    {
+      "name": "Kullanıcılar",
+      "item": [
+        { "name": "Liste (sms_per_credit dahil)",
+          "request": { "method": "GET", "header": [{ "key": "Authorization", "value": "Bearer {{adminJwt}}" }], "url": "{{baseUrl}}/users?page=1&limit=20" } },
+        { "name": "Oluştur (kullanıcıya özel fiyat)",
+          "request": { "method": "POST", "header": [{ "key": "Authorization", "value": "Bearer {{adminJwt}}" }, { "key": "Content-Type", "value": "application/json" }], "url": "{{baseUrl}}/users", "body": { "mode": "raw", "raw": "{ \"username\": \"operator\", \"password\": \"secret123\", \"fullname\": \"Operatör\", \"role\": \"user\", \"balance\": 100, \"sms_per_credit\": 0.5 }" } } },
+        { "name": "Güncelle (fiyatı global ayara döndür)",
+          "request": { "method": "PUT", "header": [{ "key": "Authorization", "value": "Bearer {{adminJwt}}" }, { "key": "Content-Type", "value": "application/json" }], "url": "{{baseUrl}}/users/2", "body": { "mode": "raw", "raw": "{ \"sms_per_credit\": null }" } } }
+      ]
+    },
+    {
+      "name": "API Anahtarları",
+      "item": [
+        { "name": "Liste",
+          "request": { "method": "GET", "header": [{ "key": "Authorization", "value": "Bearer {{adminJwt}}" }], "url": "{{baseUrl}}/integrations/keys" } },
+        { "name": "Oluştur (otp scope + kota)",
+          "request": { "method": "POST", "header": [{ "key": "Authorization", "value": "Bearer {{adminJwt}}" }, { "key": "Content-Type", "value": "application/json" }], "url": "{{baseUrl}}/integrations/keys", "body": { "mode": "raw", "raw": "{ \"name\": \"bahis-backend\", \"scopes\": \"otp\", \"daily_credit_cap\": 5000 }" } } },
+        { "name": "İptal Et",
+          "request": { "method": "POST", "header": [{ "key": "Authorization", "value": "Bearer {{adminJwt}}" }], "url": "{{baseUrl}}/integrations/keys/:id/revoke" } }
+      ]
+    },
+    {
+      "name": "OTP",
+      "item": [
+        { "name": "Send",
+          "request": { "method": "POST", "header": [{ "key": "Authorization", "value": "Bearer {{apiKey}}" }, { "key": "Content-Type", "value": "application/json" }], "url": "{{baseUrl}}/sms/otp/send", "body": { "mode": "raw", "raw": "{ \"phone\": \"905XXXXXXXXX\", \"purpose\": \"register\" }" } } },
+        { "name": "Verify",
+          "request": { "method": "POST", "header": [{ "key": "Authorization", "value": "Bearer {{apiKey}}" }, { "key": "Content-Type", "value": "application/json" }], "url": "{{baseUrl}}/sms/otp/verify", "body": { "mode": "raw", "raw": "{ \"phone\": \"905XXXXXXXXX\", \"code\": \"123456\", \"purpose\": \"register\" }" } } }
+      ]
+    },
+    {
+      "name": "Rapor & Bakiye",
+      "item": [
+        { "name": "Genel Rapor",
+          "request": { "method": "GET", "header": [{ "key": "Authorization", "value": "Bearer {{apiKey}}" }], "url": "{{baseUrl}}/sms/reports/overview" } },
+        { "name": "Bakiye + Hareketler",
+          "request": { "method": "GET", "header": [{ "key": "Authorization", "value": "Bearer {{apiKey}}" }], "url": "{{baseUrl}}/sms/balance" } }
+      ]
+    },
+    {
+      "name": "Webhook",
+      "item": [
+        { "name": "Oluştur",
+          "request": { "method": "POST", "header": [{ "key": "Authorization", "value": "Bearer {{adminJwt}}" }, { "key": "Content-Type", "value": "application/json" }], "url": "{{baseUrl}}/integrations/webhooks", "body": { "mode": "raw", "raw": "{ \"name\": \"bonus-blast\", \"target_type\": \"segment\", \"target_value\": \"{\\\"group\\\":\\\"VIP\\\"}\", \"message\": \"Yeni bonus: {ad}\" }" } } },
+        { "name": "Trigger",
+          "request": { "method": "POST", "header": [{ "key": "X-Hook-Secret", "value": "{{hookSecret}}" }, { "key": "Content-Type", "value": "application/json" }], "url": "{{baseUrl}}/integrations/hooks/:id/trigger", "body": { "mode": "raw", "raw": "{}" } } }
+      ]
+    }
+  ]
+}

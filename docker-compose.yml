@@ -1,0 +1,59 @@
+services:
+  sms-panel:
+    build: .
+    container_name: sms-panel
+    restart: unless-stopped
+    ports:
+      - "5001:5001"
+    environment:
+      NODE_ENV: production
+      # ── Zorunlu: üretimde JWT_SECRET ayarlamadan container ayağa kalkmaz ──
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET ortam değişkeni zorunludur}
+      # Gerçek SMS sağlayıcı bilgileri (.env'den geçirilir)
+      SMS_PROVIDER: ${SMS_PROVIDER:-mock}
+      SMS_PROVIDER_ORDER: ${SMS_PROVIDER_ORDER:-}
+      TEXTBELT_API_KEY: ${TEXTBELT_API_KEY:-}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
+      NETGSM_USERNAME: ${NETGSM_USERNAME:-}
+      NETGSM_PASSWORD: ${NETGSM_PASSWORD:-}
+      NETGSM_HEADER: ${NETGSM_HEADER:-}
+      CORS_ORIGIN: ${CORS_ORIGIN:-}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ALLOW_PUBLIC_REGISTER: ${ALLOW_PUBLIC_REGISTER:-false}
+    volumes:
+      - sms_data:/app/data
+      - sms_backups:/app/backups
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:5001/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  # F2-B: Ayrı yedekleme konteyneri. Ana uygulamadan bağımsız çalışır; günlük SQLite
+  # yedeğini /backups (kalıcı volume) dizinine yazar. Uygulama çökse/restart olsa bile
+  # yedekleme devam eder (kaos senaryosunda veri koruması).
+  sms-backup:
+    build:
+      context: .
+      dockerfile: Dockerfile.backup
+    container_name: sms-backup
+    restart: unless-stopped
+    environment:
+      DB_PATH: /app/data/sms_panel.db
+      BACKUP_DIR: /backups
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      BACKUP_CRON: ${BACKUP_CRON:-17 3 * * *}
+    volumes:
+      - sms_data:/app/data:ro
+      - sms_backups_alt:/backups
+    depends_on:
+      - sms-panel
+
+volumes:
+  sms_data:
+  sms_backups:
+  sms_backups_alt:
