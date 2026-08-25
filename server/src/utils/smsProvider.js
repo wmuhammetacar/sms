@@ -21,6 +21,11 @@ async function sendSMS(phone, message, senderId) {
     switch (provider) {
       case 'twilio': fn = () => sendWithTwilio(phone, message, senderId); break;
       case 'netgsm': fn = () => sendWithNetgsm(phone, message, senderId); break;
+      case 'vonage': fn = () => sendWithVonage(phone, message, senderId); break;
+      case 'plivo': fn = () => sendWithPlivo(phone, message, senderId); break;
+      case 'msg91': fn = () => sendWithMSG91(phone, message, senderId); break;
+      case 'infobip': fn = () => sendWithInfobip(phone, message, senderId); break;
+      case 'httpapi': fn = () => sendWithHttpApi(phone, message, senderId); break;
       case 'mock': fn = () => sendWithMock(phone, message, senderId); break;
       case 'textbelt':
       default: fn = () => sendWithTextBelt(phone, message, senderId); break;
@@ -28,7 +33,6 @@ async function sendSMS(phone, message, senderId) {
     try {
       result = await fn();
     } catch (err) {
-      // Sağlayıcının kendisi throw ettiyse (nadir) geçici hata say — sıradakine geç.
       result = { success: false, message: `Sağlayıcı hatası: ${err.message}`, permanent: false };
     }
 
@@ -36,78 +40,23 @@ async function sendSMS(phone, message, senderId) {
       return { provider, ...result };
     }
     lastResult = { provider, ...result };
-    // Kalıcı hata (geçersiz numara, bloke gönderici vb.): başka sağlayıcıda da düzelmez,
-    // failover mantığına girmek anlamsız. Sonucu hemen döndür.
     if (result.permanent) {
       return lastResult;
     }
-    // Geçici hata: sıradaki sağlayıcıyı dene.
   }
 
-  // Tüm sıra geçici hatayla tamamlanırsa son sonucu raporla.
   return lastResult || { provider: 'textbelt', success: false, message: 'Gönderim sağlayıcısı tanımsız', permanent: false };
 }
 
-async function sendWithTextBelt(phone, message, senderId) {
-  try {
-    const apiKey = process.env.TEXTBELT_API_KEY || 'textbelt';
-    const cleanedPhone = phone.replace(/[^0-9]/g, '');
+// ─── Sağlayıcı çekirdekleri ───
+// Hem global env tabanlı fonksiyonlar (sendWith*) hem de SIM bank'ın kart başına
+// yapılandırması (sendWithProvider) aynı çekirdekleri kullanır.
+// cfg: { api_key, api_secret, from_number, api_url, extra }
 
-    const response = await fetch('https://textbelt.com/text', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        phone: cleanedPhone,
-        message: `${senderId ? `[${senderId}] ` : ''}${message}`,
-        key: apiKey,
-      }),
-    });
-
-    const data = await response.json();
-
-    if (data.success) {
-      return {
-        success: true,
-        message: `SMS gönderildi. Text ID: ${data.textId}`,
-        providerResponse: data
-      };
-    } else {
-      // Geçersiz numara / bloke hesap gibi kalıcı hatalar tekrar denemekle düzelmez
-      const permanent = PERMANENT_TEXTBELT.test(data.error || '');
-      return {
-        success: false,
-        message: data.error || 'Bilinmeyen hata',
-        providerResponse: data,
-        permanent,
-      };
-    }
-  } catch (error) {
-    return {
-      success: false,
-      message: `Bağlantı hatası: ${error.message}`,
-      permanent: false, // geçici ağ hatası — retry mantıklı
-    };
-  }
-}
-
-// Textbelt hata mesajlarında kalıcılığı belirleyen desenler
-const PERMANENT_TEXTBELT = /invalid|suspended|no credit|unauthorized|blocked|not permitted|does not exist|rejected/i;
-
-// Twilio hata kodları: tekrar denemeyle düzelmeyecek kalıcı hatalar
-const TWILIO_PERMANENT_CODES = new Set([
-  21211, // geçersiz 'To' numarası
-  21610, // numara iletilemez durumda
-  30034, // gönderici izni yok
-  30035, // gönderici izni yok (bölgesel)
-  30039, // numara engelli
-  30089, // 'From' iznen verilmemiş
-  61000, // From numarası yapılandırılmamış
-]);
-
-async function sendWithTwilio(phone, message, senderId) {
-  const accountSid = process.env.TWILIO_ACCOUNT_SID;
-  const authToken = process.env.TWILIO_AUTH_TOKEN;
-  const fromNumber = process.env.TWILIO_FROM_NUMBER;
+async function sendTwilioCore(cfg, phone, message, senderId) {
+  const accountSid = cfg.api_key;
+  const authToken = cfg.api_secret;
+  const fromNumber = cfg.from_number;
 
   if (!accountSid || !authToken || !fromNumber) {
     return {
@@ -140,6 +89,247 @@ async function sendWithTwilio(phone, message, senderId) {
     };
   }
 }
+
+async function sendVonageCore(cfg, phone, message, senderId) {
+  const { api_key, api_secret, from_number } = cfg;
+  if (!api_key || !api_secret || !from_number) return { success: false, message: 'Vonage konfigürasyonu eksik', permanent: true };
+  try {
+    const cleanedPhone = phone.replace(/[^0-9]/g, '');
+    const response = await fetch('https://rest.nexmo.com/sms/json', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_key, api_secret,
+        to: cleanedPhone,
+        from: from_number,
+        text: `${senderId ? `[${senderId}] ` : ''}${message}`,
+      }),
+    });
+    const data = await response.json();
+    const ok = data.messages && data.messages[0] && data.messages[0].status === '0';
+    return { success: ok, message: ok ? 'Vonage SMS gönderildi' : (data.messages?.[0]?.['error-text'] || 'Vonage hatası'), providerResponse: data, permanent: !ok };
+  } catch (e) { return { success: false, message: 'Vonage bağlantı hatası: ' + e.message, permanent: false }; }
+}
+
+async function sendPlivoCore(cfg, phone, message, senderId) {
+  const { api_key, api_secret, from_number } = cfg;
+  if (!api_key || !api_secret || !from_number) return { success: false, message: 'Plivo konfigürasyonu eksik', permanent: true };
+  try {
+    const cleanedPhone = phone.replace(/[^0-9]/g, '');
+    const auth = Buffer.from(`${api_key}:${api_secret}`).toString('base64');
+    const response = await fetch('https://api.plivo.com/v1/Account/' + api_key + '/Message/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Basic ${auth}` },
+      body: JSON.stringify({
+        src: from_number,
+        dst: cleanedPhone,
+        text: `${senderId ? `[${senderId}] ` : ''}${message}`,
+      }),
+    });
+    const data = await response.json();
+    const ok = response.ok && data.message_uuid && data.message_uuid.length > 0;
+    return { success: ok, message: ok ? 'Plivo SMS gönderildi' : (data.error || 'Plivo hatası'), providerResponse: data, permanent: !ok && response.status >= 400 && response.status < 500 };
+  } catch (e) { return { success: false, message: 'Plivo bağlantı hatası: ' + e.message, permanent: false }; }
+}
+
+async function sendMSG91Core(cfg, phone, message, senderId) {
+  const { api_key, from_number, extra } = cfg;
+  if (!api_key) return { success: false, message: 'MSG91 API key eksik', permanent: true };
+  try {
+    const cleanedPhone = phone.replace(/[^0-9]/g, '');
+    const response = await fetch('https://api.msg91.com/api/v5/flow', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'authkey': api_key },
+      body: JSON.stringify({
+        flow_id: extra?.flow_id || '',
+        sender: from_number || senderId || 'SMS',
+        mobiles: cleanedPhone,
+        var1: message,
+      }),
+    });
+    const data = await response.json();
+    const ok = data.type === 'success';
+    return { success: ok, message: ok ? 'MSG91 SMS gönderildi' : (data.message || 'MSG91 hatası'), providerResponse: data, permanent: !ok };
+  } catch (e) { return { success: false, message: 'MSG91 bağlantı hatası: ' + e.message, permanent: false }; }
+}
+
+async function sendInfobipCore(cfg, phone, message, senderId) {
+  const { api_key, api_url, from_number } = cfg;
+  if (!api_key || !api_url) return { success: false, message: 'Infobip konfigürasyonu eksik', permanent: true };
+  try {
+    const cleanedPhone = phone.replace(/[^0-9+]/g, '');
+    const baseUrl = api_url.replace(/\/$/, '');
+    const response = await fetch(`${baseUrl}/sms/2/text/advanced`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `App ${api_key}` },
+      body: JSON.stringify({
+        from: from_number || senderId || 'InfoSMS',
+        destinations: [{ to: cleanedPhone }],
+        text: message,
+      }),
+    });
+    const data = await response.json();
+    const ok = response.ok;
+    return { success: ok, message: ok ? 'Infobip SMS gönderildi' : (data.requestError?.text || 'Infobip hatası'), providerResponse: data, permanent: !ok && response.status >= 400 && response.status < 500 };
+  } catch (e) { return { success: false, message: 'Infobip bağlantı hatası: ' + e.message, permanent: false }; }
+}
+
+async function sendHttpApiCore(cfg, phone, message, senderId) {
+  const { api_url, extra } = cfg;
+  if (!api_url) return { success: false, message: 'HTTP API URL eksik', permanent: true };
+  try {
+    const cleanedPhone = phone.replace(/[^0-9+]/g, '');
+    const url = api_url.replace('{phone}', cleanedPhone).replace('{message}', encodeURIComponent(message)).replace('{sender}', encodeURIComponent(senderId || ''));
+    const method = (extra?.method || 'GET').toUpperCase();
+    const fetchOpts = { method };
+    if (method === 'POST') {
+      const body = extra?.body || {};
+      const bodyStr = JSON.stringify(body).replaceAll('{phone}', cleanedPhone).replaceAll('{message}', message).replaceAll('{sender}', senderId || '');
+      fetchOpts.headers = { 'Content-Type': 'application/json', ...(extra?.headers || {}) };
+      fetchOpts.body = bodyStr;
+    } else {
+      fetchOpts.headers = extra?.headers || {};
+    }
+    const response = await fetch(url, fetchOpts);
+    const text = await response.text();
+    let data; try { data = JSON.parse(text); } catch (e) { data = { raw: text }; }
+    const ok = response.ok;
+    return { success: ok, message: ok ? 'HTTP API SMS gönderildi' : `HTTP ${response.status}`, providerResponse: data, permanent: !ok && response.status >= 400 && response.status < 500 };
+  } catch (e) { return { success: false, message: 'HTTP API bağlantı hatası: ' + e.message, permanent: false }; }
+}
+
+// ─── SIM bank iletimi: belirli bir SIM/kart hesabıyla gönderim ───
+// SIM bank rotasyonunda her SIM farklı bir hesap/sağlayıcı ile ilişkilendirilebilir.
+async function sendWithProvider(phone, message, senderId, providerConfig) {
+  const { provider } = providerConfig;
+  switch (provider) {
+    case 'twilio': return sendTwilioCore(providerConfig, phone, message, senderId);
+    case 'vonage': return sendVonageCore(providerConfig, phone, message, senderId);
+    case 'plivo': return sendPlivoCore(providerConfig, phone, message, senderId);
+    case 'msg91': return sendMSG91Core(providerConfig, phone, message, senderId);
+    case 'infobip': return sendInfobipCore(providerConfig, phone, message, senderId);
+    case 'httpapi': return sendHttpApiCore(providerConfig, phone, message, senderId);
+    default:
+      return { success: false, message: `Bilinmeyen sağlayıcı: ${provider}`, permanent: true };
+  }
+}
+
+// ─── Global env tabanlı sağlayıcılar ───
+
+function parseJsonEnv(name) {
+  const raw = process.env[name];
+  if (!raw) return undefined;
+  try { return JSON.parse(raw); } catch (e) { return undefined; }
+}
+
+async function sendWithTwilio(phone, message, senderId) {
+  return sendTwilioCore({
+    api_key: process.env.TWILIO_ACCOUNT_SID,
+    api_secret: process.env.TWILIO_AUTH_TOKEN,
+    from_number: process.env.TWILIO_FROM_NUMBER,
+  }, phone, message, senderId);
+}
+
+async function sendWithVonage(phone, message, senderId) {
+  return sendVonageCore({
+    api_key: process.env.VONAGE_API_KEY,
+    api_secret: process.env.VONAGE_API_SECRET,
+    from_number: process.env.VONAGE_FROM_NUMBER,
+  }, phone, message, senderId);
+}
+
+async function sendWithPlivo(phone, message, senderId) {
+  return sendPlivoCore({
+    api_key: process.env.PLIVO_AUTH_ID,
+    api_secret: process.env.PLIVO_AUTH_TOKEN,
+    from_number: process.env.PLIVO_FROM_NUMBER,
+  }, phone, message, senderId);
+}
+
+async function sendWithMSG91(phone, message, senderId) {
+  return sendMSG91Core({
+    api_key: process.env.MSG91_AUTH_KEY,
+    extra: { flow_id: process.env.MSG91_FLOW_ID },
+  }, phone, message, senderId);
+}
+
+async function sendWithInfobip(phone, message, senderId) {
+  return sendInfobipCore({
+    api_key: process.env.INFOBIP_API_KEY,
+    api_url: process.env.INFOBIP_API_URL,
+    from_number: process.env.INFOBIP_FROM_NUMBER,
+  }, phone, message, senderId);
+}
+
+async function sendWithHttpApi(phone, message, senderId) {
+  const headers = parseJsonEnv('HTTP_API_HEADERS') || {};
+  if (process.env.HTTP_API_KEY && !headers.Authorization && !headers.authorization) {
+    headers.Authorization = `Bearer ${process.env.HTTP_API_KEY}`;
+  }
+  return sendHttpApiCore({
+    api_url: process.env.HTTP_API_URL,
+    extra: {
+      method: process.env.HTTP_API_METHOD || 'GET',
+      headers,
+      body: parseJsonEnv('HTTP_API_BODY'),
+    },
+  }, phone, message, senderId);
+}
+
+async function sendWithTextBelt(phone, message, senderId) {
+  try {
+    const apiKey = process.env.TEXTBELT_API_KEY || 'textbelt';
+    const cleanedPhone = phone.replace(/[^0-9]/g, '');
+
+    const response = await fetch('https://textbelt.com/text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phone: cleanedPhone,
+        message: `${senderId ? `[${senderId}] ` : ''}${message}`,
+        key: apiKey,
+      }),
+    });
+
+    const data = await response.json();
+
+    if (data.success) {
+      return {
+        success: true,
+        message: `SMS gönderildi. Text ID: ${data.textId}`,
+        providerResponse: data
+      };
+    } else {
+      const permanent = PERMANENT_TEXTBELT.test(data.error || '');
+      return {
+        success: false,
+        message: data.error || 'Bilinmeyen hata',
+        providerResponse: data,
+        permanent,
+      };
+    }
+  } catch (error) {
+    return {
+      success: false,
+      message: `Bağlantı hatası: ${error.message}`,
+      permanent: false,
+    };
+  }
+}
+
+// Textbelt hata mesajlarında kalıcılığı belirleyen desenler
+const PERMANENT_TEXTBELT = /invalid|suspended|no credit|unauthorized|blocked|not permitted|does not exist|rejected/i;
+
+// Twilio hata kodları: tekrar denemeyle düzelmeyecek kalıcı hatalar
+const TWILIO_PERMANENT_CODES = new Set([
+  21211, // geçersiz 'To' numarası
+  21610, // numara iletilemez durumda
+  30034, // gönderici izni yok
+  30035, // gönderici izni yok (bölgesel)
+  30039, // numara engelli
+  30089, // 'From' iznen verilmemiş
+  61000, // From numarası yapılandırılmamış
+]);
 
 function sendWithMock(phone, message, senderId) {
   console.log(`[MOCK SMS] From: ${senderId || 'SMS Panel'} To: ${phone} – ${message}`);
@@ -295,4 +485,18 @@ async function validateNumbers(numbers, provider) {
   return [];
 }
 
-module.exports = { sendSMS, isInvalidNumberError, validateNumbers };
+module.exports = {
+  sendSMS,
+  sendWithProvider,
+  isInvalidNumberError,
+  validateNumbers,
+  sendWithTwilio,
+  sendWithNetgsm,
+  sendWithTextBelt,
+  sendWithMock,
+  sendWithVonage,
+  sendWithPlivo,
+  sendWithMSG91,
+  sendWithInfobip,
+  sendWithHttpApi,
+};

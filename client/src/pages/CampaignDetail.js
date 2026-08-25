@@ -10,6 +10,8 @@ const STATUS_LABELS = {
   completed: 'Tamamlandı',
   scheduled: 'Zamanlandı',
   failed: 'Hata',
+  cancelled: 'İptal Edildi',
+  paused: 'Duraklatıldı',
 };
 
 const RECIPIENT_STATUS = {
@@ -42,6 +44,16 @@ function CampaignDetail() {
       })
       .catch(() => { if (!silent) setError('Alıcı listesi yüklenemedi'); })
       .finally(() => { if (!silent) setLoading(false); });
+  };
+
+  const handleAction = async (action) => {
+    if (!window.confirm(`Kampanyayı ${action === 'cancel' ? 'iptal etmek' : action === 'pause' ? 'duraklatmak' : 'devam ettirmek'} istediğinize emin misiniz?`)) return;
+    try {
+      await API.post(`/sms/campaigns/${id}/${action}`);
+      load(false);
+    } catch (err) {
+      alert(err.response?.data?.error || 'İşlem başarısız');
+    }
   };
 
   const isActive = campaign && ['queued', 'processing', 'scheduled'].includes(campaign.status);
@@ -78,9 +90,26 @@ function CampaignDetail() {
             {campaign.title || '(başlıksız kampanya)'}
           </h2>
         </div>
-        <button className="btn btn-secondary btn-sm" onClick={() => navigate('/campaigns')}>
-          <Icon name="chevron-left" size={14} /> Kampanyalar
-        </button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          {['queued', 'processing', 'scheduled'].includes(campaign.status) && (
+            <button className="btn btn-secondary btn-sm" onClick={() => handleAction('pause')}>
+              <Icon name="pause" size={14} /> Duraklat
+            </button>
+          )}
+          {campaign.status === 'paused' && (
+            <button className="btn btn-primary btn-sm" onClick={() => handleAction('resume')}>
+              <Icon name="play" size={14} /> Devam Et
+            </button>
+          )}
+          {['queued', 'processing', 'scheduled', 'paused'].includes(campaign.status) && (
+            <button className="btn btn-danger btn-sm" onClick={() => handleAction('cancel')}>
+              <Icon name="x-circle" size={14} /> İptal Et
+            </button>
+          )}
+          <button className="btn btn-secondary btn-sm" onClick={() => navigate('/campaigns')}>
+            <Icon name="chevron-left" size={14} /> Kampanyalar
+          </button>
+        </div>
       </div>
 
       <div className="card" style={{ marginBottom: 20 }}>

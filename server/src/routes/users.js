@@ -10,7 +10,7 @@ const router = express.Router();
 router.use(authMiddleware);
 router.use(adminMiddleware);
 
-const USER_FIELDS = 'id, username, fullname, email, role, balance, sms_per_credit, is_active, created_at';
+const USER_FIELDS = 'id, username, fullname, email, role, balance, sms_per_credit, sender_ids, sender_rotation, sim_rotation, is_active, created_at';
 
 router.get('/', (req, res) => {
   const { page, limit, offset } = parsePagination(req.query);

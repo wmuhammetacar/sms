@@ -49,11 +49,10 @@ services:
       BACKUP_CRON: ${BACKUP_CRON:-17 3 * * *}
     volumes:
       - sms_data:/app/data:ro
-      - sms_backups_alt:/backups
+      - sms_backups:/backups
     depends_on:
       - sms-panel
 
 volumes:
   sms_data:
   sms_backups:
-  sms_backups_alt:

@@ -3,7 +3,7 @@
 // bekleyen alıcıları sırayla işler. Sunucu yeniden başlasa bile 'processing'/'queued'
 // kalan kampanyalar bekleyen alıcılarıyla kaldığı yerden devam eder.
 const { prepareGet, prepareAll, prepareExecute, transaction } = require('../models/db');
-const { sendSMS, isInvalidNumberError } = require('./smsProvider');
+const { sendSMS, sendWithProvider, isInvalidNumberError } = require('./smsProvider');
 const { personalize, normalizePhone } = require('./phone');
 
 const CONCURRENCY = parseInt(process.env.SMS_CONCURRENCY || '20', 10);   // aynı anda işlenecek alıcı sayısı
@@ -94,9 +94,34 @@ async function sendWithRetry(phone, message, senderId, sendFn = sendSMS) {
 // Tek bir alıcıyı gönderir ve yazma için gereken veriyi hazırlar (DB'ye dokunmaz).
 // Sonuçlar processCampaign'de toplanıp batch olarak tek transaction'da yazılır;
 // böylece milyonluk kampanyalarda transaction/lock yükü ciddi biçimde azalır.
+// SIM bank: campaign'de sim_card_id varsa o SIM'in sağlayıcısı kullanılır.
 async function prepareRecipient(campaign, recipient, sendFn) {
-  const message = personalize(campaign.message, recipient);
-  const result = await sendWithRetry(recipient.phone, message, campaign.sender_id || 'SMS Panel', sendFn);
+  let vars = {};
+  try { if (campaign.vars) vars = JSON.parse(campaign.vars); } catch (e) { /* varsayılan boş kalsın */ }
+  const message = personalize(campaign.message, recipient, vars);
+
+  // SIM bank: kampanya bir SIM kartı ile ilişkiliyse o sağlayıcıyı kullan
+  let result;
+  if (campaign.sim_card_id) {
+    const sim = prepareGet('SELECT * FROM sim_cards WHERE id = ? AND is_active = 1', [campaign.sim_card_id]);
+    if (sim && sim.provider && sim.api_key) {
+      const providerConfig = {
+        provider: sim.provider,
+        api_key: sim.api_key,
+        api_secret: sim.api_secret,
+        from_number: sim.from_number,
+        api_url: sim.api_url,
+        extra: sim.extra ? JSON.parse(sim.extra) : {},
+      };
+      result = await sendWithProvider(recipient.phone, message, campaign.sender_id || 'SMS Panel', providerConfig);
+      result.provider = sim.provider;
+    } else {
+      result = await sendWithRetry(recipient.phone, message, campaign.sender_id || 'SMS Panel', sendFn);
+    }
+  } else {
+    result = await sendWithRetry(recipient.phone, message, campaign.sender_id || 'SMS Panel', sendFn);
+  }
+
   return {
     recipientId: recipient.id,
     phone: recipient.phone,
@@ -105,7 +130,7 @@ async function prepareRecipient(campaign, recipient, sendFn) {
     senderId: campaign.sender_id || 'SMS Panel',
     ok: !!result.success,
     cpm: campaign.credit_per_message,
-    provider: result.provider,
+    provider: result.provider || 'unknown',
     providerMsgId: result.providerMsgId || null,
     responseJson: buildResponseJson(!!result.success, result),
     message,
@@ -180,6 +205,12 @@ async function processRecipient(campaign, recipient, sendFn = sendSMS) {
 // Sonuçlar BATCH ölçeğinde toplanır ve tek transaction kuşaklarında diske yazılır.
 // sendFn testlerde sahte sağlayıcı enjekte etmeyi sağlar (varsayılan gerçek sendSMS).
 async function processCampaign(campaign, sendFn = sendSMS) {
+  // Güvenlik: bu tur başlamadan önce kampanya iptal/duraklat/tamamlanmışsa dokunma
+  // (koşulsuz 'processing' yazımı iptal edilmiş bir kampanyayı diriltmesin — çift iade önlemi).
+  const startStatus = prepareGet('SELECT status FROM campaigns WHERE id = ?', [campaign.id]);
+  if (!startStatus || ['cancelled', 'paused', 'completed', 'failed'].includes(startStatus.status)) {
+    return;
+  }
   prepareExecute("UPDATE campaigns SET status = 'processing' WHERE id = ?", [campaign.id]);
 
   // campaign nesnesini güncel kredi alanıyla tazele
@@ -215,7 +246,16 @@ async function processCampaign(campaign, sendFn = sendSMS) {
       // Batch yazma hatası: tek bir sorunlu satır tüm batch'i engellemesin, tek tek yeniden denenir
       console.error(`[worker] Kampanya #${fresh.id} toplu yazma hatası, tek tek deneniyor:`, err.message);
       for (const r of batch) {
-        try { persistResults([r]); } catch (e) { console.error(`[worker] alıcı #${r.recipientId} yazılamadı:`, e.message); }
+        try {
+          persistResults([r]);
+        } catch (e) {
+          console.error(`[worker] alıcı #${r.recipientId} yazılamadı:`, e.message);
+          // Son çare: SMS zaten gönderildi. Tam kayıt (log/kredi) yazılamasa bile alıcıyı
+          // 'pending' dışına al ki sonraki tick'te MÜKERRER gönderim yapılmasın.
+          try {
+            prepareExecute('UPDATE campaign_recipients SET status = ? WHERE id = ?', [r.ok ? 'sent' : 'failed', r.recipientId]);
+          } catch (e2) { console.error(`[worker] alıcı #${r.recipientId} durumu işaretlenemedi:`, e2.message); }
+        }
       }
     }
   }

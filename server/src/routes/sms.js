@@ -365,6 +365,146 @@ router.get('/history', (req, res) => {
 });
 
 
+// ---- Gönderici başlığı havuzu (rotasyon) ----
+router.get('/sender-ids', (req, res) => {
+  const user = prepareGet('SELECT sender_ids, sender_rotation FROM users WHERE id = ?', [req.user.id]);
+  let pool = [];
+  try { pool = JSON.parse(user?.sender_ids || '[]'); } catch (e) { pool = []; }
+  res.json({ senderIds: pool, rotation: user?.sender_rotation || 'none' });
+});
+
+router.put('/sender-ids', (req, res) => {
+  const { senderIds, rotation } = req.body;
+  if (rotation && !['none', 'random'].includes(rotation)) {
+    return res.status(400).json({ error: "Rotation 'none' veya 'random' olmalıdır" });
+  }
+  let pool = [];
+  if (Array.isArray(senderIds)) {
+    pool = senderIds
+      .map((s) => (typeof s === 'string' ? s.trim() : ''))
+      .filter((s) => s.length > 0 && s.length <= 11);
+  }
+  const poolJson = pool.length > 0 ? JSON.stringify(pool) : null;
+  prepareExecute('UPDATE users SET sender_ids = ?, sender_rotation = ? WHERE id = ?', [
+    poolJson,
+    rotation || 'none',
+    req.user.id,
+  ]);
+  res.json({ senderIds: pool, rotation: rotation || 'none', message: 'Gönderici başlıkları güncellendi' });
+});
+
+// ---- SIM bank (çoklu SIM kartı havuzu) ----
+router.get('/sim-cards', (req, res) => {
+  const sims = prepareAll('SELECT * FROM sim_cards WHERE user_id = ? ORDER BY created_at DESC', [req.user.id]);
+  const user = prepareGet('SELECT sim_rotation FROM users WHERE id = ?', [req.user.id]);
+  res.json({ simCards: sims, rotation: user?.sim_rotation || 'none' });
+});
+
+router.post('/sim-cards', (req, res) => {
+  const { phone, operator, label, provider, api_key, api_secret, from_number, api_url, extra } = req.body;
+  const normalized = normalizePhone(phone);
+  if (!normalized) {
+    return res.status(400).json({ error: 'Geçerli telefon numarası zorunludur' });
+  }
+  const existing = prepareGet('SELECT id FROM sim_cards WHERE user_id = ? AND phone = ?', [req.user.id, normalized]);
+  if (existing) {
+    return res.status(409).json({ error: 'Bu SIM kartı zaten kayıtlı' });
+  }
+  const allowedProviders = ['twilio', 'vonage', 'plivo', 'msg91', 'infobip', 'httpapi', 'mock'];
+  const simProvider = allowedProviders.includes(provider) ? provider : 'twilio';
+  const extraJson = extra ? JSON.stringify(extra) : null;
+  const info = prepareExecute(
+    'INSERT INTO sim_cards (user_id, phone, operator, label, provider, api_key, api_secret, from_number, api_url, extra) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    [req.user.id, normalized, operator || null, label || null, simProvider, api_key || null, api_secret || null, from_number || null, api_url || null, extraJson]
+  );
+  res.status(201).json({ id: info.lastInsertRowid, phone: normalized, operator: operator || null, label: label || null, provider: simProvider });
+});
+
+router.put('/sim-cards/:id', (req, res) => {
+  const sim = prepareGet('SELECT * FROM sim_cards WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
+  if (!sim) return res.status(404).json({ error: 'SIM kartı bulunamadı' });
+
+  const { operator, label, is_active, provider, api_key, api_secret, from_number, api_url, extra } = req.body;
+  const fields = [];
+  const params = [];
+  if (operator !== undefined) { fields.push('operator = ?'); params.push(operator || null); }
+  if (label !== undefined) { fields.push('label = ?'); params.push(label || null); }
+  if (is_active !== undefined) { fields.push('is_active = ?'); params.push(is_active ? 1 : 0); }
+  if (provider !== undefined) { fields.push('provider = ?'); params.push(provider || 'twilio'); }
+  if (api_key !== undefined) { fields.push('api_key = ?'); params.push(api_key || null); }
+  if (api_secret !== undefined) { fields.push('api_secret = ?'); params.push(api_secret || null); }
+  if (from_number !== undefined) { fields.push('from_number = ?'); params.push(from_number || null); }
+  if (api_url !== undefined) { fields.push('api_url = ?'); params.push(api_url || null); }
+  if (extra !== undefined) { fields.push('extra = ?'); params.push(extra ? JSON.stringify(extra) : null); }
+  if (fields.length === 0) return res.json(sim);
+
+  params.push(req.params.id);
+  prepareExecute(`UPDATE sim_cards SET ${fields.join(', ')} WHERE id = ?`, params);
+  res.json({ message: 'SIM kartı güncellendi' });
+});
+
+router.delete('/sim-cards/:id', (req, res) => {
+  const sim = prepareGet('SELECT id FROM sim_cards WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
+  if (!sim) return res.status(404).json({ error: 'SIM kartı bulunamadı' });
+  prepareExecute('DELETE FROM sim_cards WHERE id = ?', [req.params.id]);
+  res.json({ message: 'SIM kartı silindi' });
+});
+
+router.put('/sim-rotation', (req, res) => {
+  const { rotation } = req.body;
+  if (rotation && !['none', 'round-robin'].includes(rotation)) {
+    return res.status(400).json({ error: "Rotation 'none' veya 'round-robin' olmalıdır" });
+  }
+  prepareExecute('UPDATE users SET sim_rotation = ? WHERE id = ?', [rotation || 'none', req.user.id]);
+  res.json({ rotation: rotation || 'none', message: 'SIM rotasyonu güncellendi' });
+});
+
+// ---- Otomatik mesaj başlığı (samimi giriş + boşluk + mesaj) ----
+router.get('/message-headers', (req, res) => {
+  const headers = prepareAll('SELECT * FROM message_headers WHERE user_id = ? ORDER BY created_at DESC', [req.user.id]);
+  const user = prepareGet('SELECT auto_header, auto_header_lines FROM users WHERE id = ?', [req.user.id]);
+  res.json({
+    headers,
+    autoHeader: user?.auto_header === 1,
+    autoHeaderLines: user?.auto_header_lines || 3,
+  });
+});
+
+router.post('/message-headers', (req, res) => {
+  const { text } = req.body;
+  if (!text || !text.trim()) {
+    return res.status(400).json({ error: 'Başlık metni zorunludur' });
+  }
+  if (text.length > 100) {
+    return res.status(400).json({ error: 'Başlık en fazla 100 karakter olabilir' });
+  }
+  const info = prepareExecute(
+    'INSERT INTO message_headers (user_id, text) VALUES (?, ?)',
+    [req.user.id, text.trim()]
+  );
+  res.status(201).json({ id: info.lastInsertRowid, text: text.trim() });
+});
+
+router.delete('/message-headers/:id', (req, res) => {
+  const row = prepareGet('SELECT id FROM message_headers WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
+  if (!row) return res.status(404).json({ error: 'Başlık bulunamadı' });
+  prepareExecute('DELETE FROM message_headers WHERE id = ?', [req.params.id]);
+  res.json({ message: 'Başlık silindi' });
+});
+
+router.put('/auto-header', (req, res) => {
+  const { enabled, lines } = req.body;
+  if (lines !== undefined && (lines < 1 || lines > 10)) {
+    return res.status(400).json({ error: 'Satır sayısı 1-10 arasında olmalıdır' });
+  }
+  prepareExecute('UPDATE users SET auto_header = ?, auto_header_lines = ? WHERE id = ?', [
+    enabled ? 1 : 0,
+    lines || 3,
+    req.user.id,
+  ]);
+  res.json({ enabled: !!enabled, lines: lines || 3, message: 'Otomatik başlık ayarı güncellendi' });
+});
+
 router.get('/balance', (req, res) => {
   const user = prepareGet('SELECT balance FROM users WHERE id = ?', [req.user.id]);
 
@@ -404,6 +544,8 @@ router.post('/balance/add', adminMiddleware, (req, res) => {
   );
 
   audit(req.user.id, 'balance.add', userId, `Tutar: ${amount}`, req.ip);
+  checkBalanceAlert(userId); // Bakiye eklendiyse alarm gerekmez ama eşik mantığını günceller
+
   const user = prepareGet('SELECT username, balance FROM users WHERE id = ?', [userId]);
 
   res.json({ message: `${user.username} kullanıcısına ${amount} kredi eklendi`, newBalance: user.balance });

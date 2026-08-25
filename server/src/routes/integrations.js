@@ -284,6 +284,7 @@ router.post('/hooks/:id/trigger', asyncHandler(async (req, res) => {
       scheduledAtRaw: req.body.scheduledAt,
       idemKey,
       apiKeyId: req.apiKeyId, // webhook sahibi anahtarla da tetikleyebilir → aynı kota kuralı
+      vars: req.body.vars && typeof req.body.vars === 'object' ? req.body.vars : null,
     });
   } catch (err) {
     if (err.message === 'Yetersiz bakiye') {

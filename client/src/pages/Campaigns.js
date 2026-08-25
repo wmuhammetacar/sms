@@ -11,6 +11,8 @@ const STATUS_LABELS = {
   completed: 'Tamamlandı',
   scheduled: 'Zamanlandı',
   failed: 'Hata',
+  cancelled: 'İptal Edildi',
+  paused: 'Duraklatıldı',
 };
 
 const ACTIVE_STATUSES = ['queued', 'processing', 'scheduled'];

@@ -19,6 +19,9 @@ const SCOPE_OPTIONS = [
 
 const tabs = [
   { id: 'sms', label: 'SMS Ayarları' },
+  { id: 'headers', label: 'Mesaj Başlıkları' },
+  { id: 'senders', label: 'Gönderici Başlıkları' },
+  { id: 'simbank', label: 'SIM Bank' },
   { id: 'keys', label: 'API Anahtarları' },
   { id: 'endpoints', label: 'Event Webhook' },
   { id: 'balance', label: 'Bakiye Geçmişi' },
@@ -30,6 +33,22 @@ function Settings() {
   const [loading, setLoading] = useState(true);
   const [smsPerCredit, setSmsPerCredit] = useState('1');
   const [provider, setProvider] = useState(null);
+
+  const [senderIds, setSenderIds] = useState([]);
+  const [senderRotation, setSenderRotation] = useState('none');
+  const [newSenderId, setNewSenderId] = useState('');
+  const [senderLoading, setSenderLoading] = useState(false);
+
+  const [simCards, setSimCards] = useState([]);
+  const [simRotation, setSimRotation] = useState('none');
+  const [simLoading, setSimLoading] = useState(false);
+  const [simForm, setSimForm] = useState({ phone: '', operator: '', label: '', provider: 'twilio', api_key: '', api_secret: '', from_number: '', api_url: '' });
+
+  const [msgHeaders, setMsgHeaders] = useState([]);
+  const [autoHeader, setAutoHeader] = useState(false);
+  const [autoHeaderLines, setAutoHeaderLines] = useState(3);
+  const [newHeaderText, setNewHeaderText] = useState('');
+  const [headerLoading, setHeaderLoading] = useState(false);
 
   const [keys, setKeys] = useState([]);
   const [keyLoading, setKeyLoading] = useState(false);
@@ -60,6 +79,12 @@ function Settings() {
         .finally(() => setLoading(false));
     } else if (tab === 'keys') {
       loadKeys();
+    } else if (tab === 'senders') {
+      loadSenderIds();
+    } else if (tab === 'headers') {
+      loadMessageHeaders();
+    } else if (tab === 'simbank') {
+      loadSimCards();
     } else if (tab === 'endpoints') {
       loadEndpoints();
     } else if (tab === 'balance') {
@@ -122,6 +147,158 @@ function Settings() {
     API.get('/sms/balance')
       .then((res) => setBalanceData(res.data))
       .finally(() => setLoading(false));
+  };
+
+  const loadSenderIds = () => {
+    setSenderLoading(true);
+    API.get('/sms/sender-ids')
+      .then((res) => {
+        setSenderIds(res.data.senderIds || []);
+        setSenderRotation(res.data.rotation || 'none');
+      })
+      .finally(() => setSenderLoading(false));
+  };
+
+  const handleAddSenderId = () => {
+    const trimmed = newSenderId.trim();
+    if (!trimmed || trimmed.length > 11) return toast.error('Geçerli bir gönderici adı girin (en fazla 11 karakter)');
+    if (senderIds.includes(trimmed)) return toast.error('Bu gönderici zaten Havuzda');
+    const updated = [...senderIds, trimmed];
+    setSenderIds(updated);
+    setNewSenderId('');
+    saveSenderIds(updated, senderRotation);
+  };
+
+  const handleRemoveSenderId = (id) => {
+    const updated = senderIds.filter((s) => s !== id);
+    setSenderIds(updated);
+    saveSenderIds(updated, senderRotation);
+  };
+
+  const handleRotationChange = (val) => {
+    setSenderRotation(val);
+    saveSenderIds(senderIds, val);
+  };
+
+  const saveSenderIds = (ids, rotation) => {
+    API.put('/sms/sender-ids', { senderIds: ids, rotation })
+      .then(() => toast.success('Gönderici başlıkları güncellendi'))
+      .catch(() => toast.error('Güncelleme başarısız'));
+  };
+
+  const loadMessageHeaders = () => {
+    setHeaderLoading(true);
+    API.get('/sms/message-headers')
+      .then((res) => {
+        setMsgHeaders(res.data.headers || []);
+        setAutoHeader(res.data.autoHeader || false);
+        setAutoHeaderLines(res.data.autoHeaderLines || 3);
+      })
+      .finally(() => setHeaderLoading(false));
+  };
+
+  const handleAddHeader = async () => {
+    const trimmed = newHeaderText.trim();
+    if (!trimmed) return toast.error('Başlık metni zorunludur');
+    if (trimmed.length > 100) return toast.error('Başlık en fazla 100 karakter olabilir');
+    try {
+      await API.post('/sms/message-headers', { text: trimmed });
+      toast.success('Başlık eklendi');
+      setNewHeaderText('');
+      loadMessageHeaders();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Ekleme başarısız');
+    }
+  };
+
+  const handleRemoveHeader = async (id) => {
+    try {
+      await API.delete(`/sms/message-headers/${id}`);
+      toast.success('Başlık silindi');
+      loadMessageHeaders();
+    } catch (err) {
+      toast.error('Silme başarısız');
+    }
+  };
+
+  const handleToggleAutoHeader = async (val) => {
+    setAutoHeader(val);
+    try {
+      await API.put('/sms/auto-header', { enabled: val, lines: autoHeaderLines });
+      toast.success('Otomatik başlık güncellendi');
+    } catch (err) {
+      toast.error('Güncelleme başarısız');
+    }
+  };
+
+  const handleHeaderLinesChange = async (val) => {
+    setAutoHeaderLines(val);
+    try {
+      await API.put('/sms/auto-header', { enabled: autoHeader, lines: val });
+    } catch (err) {
+      toast.error('Güncelleme başarısız');
+    }
+  };
+
+  const previewHeader = () => {
+    if (msgHeaders.length === 0) return 'Henüz başlık eklenmemiş';
+    const random = msgHeaders[Math.floor(Math.random() * msgHeaders.length)];
+    const emptyLines = '\n'.repeat(autoHeaderLines);
+    return `${random.text}${emptyLines}Örnek mesajınız buraya yazılacak...`;
+  };
+
+  const loadSimCards = () => {
+    setSimLoading(true);
+    API.get('/sms/sim-cards')
+      .then((res) => {
+        setSimCards(res.data.simCards || []);
+        setSimRotation(res.data.rotation || 'none');
+      })
+      .finally(() => setSimLoading(false));
+  };
+
+  const handleAddSim = async (e) => {
+    e.preventDefault();
+    if (!simForm.phone.trim()) return toast.error('Telefon numarası zorunludur');
+    try {
+      await API.post('/sms/sim-cards', simForm);
+      toast.success('SIM kartı eklendi');
+      setSimForm({ phone: '', operator: '', label: '', provider: 'twilio', api_key: '', api_secret: '', from_number: '', api_url: '' });
+      loadSimCards();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Ekleme başarısız');
+    }
+  };
+
+  const handleRemoveSim = async (id) => {
+    if (!window.confirm('Bu SIM kartını silmek istediğinize emin misiniz?')) return;
+    try {
+      await API.delete(`/sms/sim-cards/${id}`);
+      toast.success('SIM kartı silindi');
+      loadSimCards();
+    } catch (err) {
+      toast.error('Silme başarısız');
+    }
+  };
+
+  const handleToggleSim = async (sim) => {
+    try {
+      await API.put(`/sms/sim-cards/${sim.id}`, { is_active: sim.is_active ? false : true });
+      toast.success('SIM durumu güncellendi');
+      loadSimCards();
+    } catch (err) {
+      toast.error('Güncelleme başarısız');
+    }
+  };
+
+  const handleSimRotationChange = async (val) => {
+    setSimRotation(val);
+    try {
+      await API.put('/sms/sim-rotation', { rotation: val });
+      toast.success('SIM rotasyonu güncellendi');
+    } catch (err) {
+      toast.error('Güncelleme başarısız');
+    }
   };
 
   const handleSave = async (e) => {
@@ -242,6 +419,315 @@ function Settings() {
             </form>
           </div>
         </>
+      )}
+
+      {tab === 'headers' && (
+        <div className="card" style={{ maxWidth: 600 }}>
+          <div className="card-header">
+            <h3 className="card-title">Otomatik Mesaj Başlıkları</h3>
+          </div>
+          <p className="form-hint" style={{ marginBottom: 16 }}>
+            Mesajlarınızın başına rastgele samimi bir başlık eklenir, ardından boşluk bırakılır ve asıl mesajınız yazılır. Böylece SMS kişisel görünür.
+          </p>
+          {headerLoading ? (
+            <div style={{ textAlign: 'center', padding: 40 }}><div className="spinner"></div></div>
+          ) : (
+            <>
+              <div className="form-group">
+                <label className="form-label">Otomatik Başlık</label>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={autoHeader}
+                      onChange={(e) => handleToggleAutoHeader(e.target.checked)}
+                    />
+                    <span>Aktif</span>
+                  </label>
+                  {autoHeader && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <label style={{ fontSize: 13 }}>Boşluk satırı:</label>
+                      <input
+                        className="form-input"
+                        type="number"
+                        min="1"
+                        max="10"
+                        value={autoHeaderLines}
+                        onChange={(e) => handleHeaderLinesChange(parseInt(e.target.value) || 3)}
+                        style={{ width: 60 }}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Yeni Başlık Ekle</label>
+                <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+                  <input
+                    className="form-input"
+                    value={newHeaderText}
+                    onChange={(e) => setNewHeaderText(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleAddHeader())}
+                    placeholder="ör: Seni çok özledim"
+                    maxLength={100}
+                    style={{ flex: 1 }}
+                  />
+                  <button type="button" className="btn btn-primary" onClick={handleAddHeader}>Ekle</button>
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Başlık Havuzu ({msgHeaders.length})</label>
+                {msgHeaders.length === 0 ? (
+                  <div className="empty-state" style={{ padding: 20 }}>
+                    <p style={{ color: 'var(--text-secondary)' }}>Henüz başlık eklenmemiş.</p>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {msgHeaders.map((h) => (
+                      <div key={h.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', background: 'var(--bg-secondary)', borderRadius: 6 }}>
+                        <span>{h.text}</span>
+                        <button className="btn btn-sm btn-danger" onClick={() => handleRemoveHeader(h.id)}>Sil</button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {autoHeader && msgHeaders.length > 0 && (
+                <div className="form-group">
+                  <label className="form-label">Önizleme</label>
+                  <div style={{ padding: 12, background: 'var(--bg-secondary)', borderRadius: 6, whiteSpace: 'pre-line', fontFamily: 'monospace', fontSize: 13, lineHeight: 1.6 }}>
+                    {previewHeader()}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {tab === 'senders' && (
+        <div className="card" style={{ maxWidth: 600 }}>
+          <div className="card-header">
+            <h3 className="card-title">Gönderici Başlığı Havuzu</h3>
+          </div>
+          <p className="form-hint" style={{ marginBottom: 16 }}>
+            Kampanya gönderirken gönderici başlığı seçilmediyse bu havuzdan otomatik seçilir. Rastgele (random) modunda her kampanya için farklı bir başlık seçilir.
+          </p>
+          {senderLoading ? (
+            <div style={{ textAlign: 'center', padding: 40 }}><div className="spinner"></div></div>
+          ) : (
+            <>
+              <div className="form-group">
+                <label className="form-label">Rotasyon Modu</label>
+                <select
+                  className="form-select"
+                  value={senderRotation}
+                  onChange={(e) => handleRotationChange(e.target.value)}
+                >
+                  <option value="none">Kapalı (sadece elle seçilen başlık kullanılır)</option>
+                  <option value="random">Rastgele (her kampanya için havuzdan rastgele seçim)</option>
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Havuz ({senderIds.length} başlık)</label>
+                <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+                  <input
+                    className="form-input"
+                    value={newSenderId}
+                    onChange={(e) => setNewSenderId(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleAddSenderId())}
+                    placeholder="örn: Firmam (en fazla 11 karakter)"
+                    maxLength={11}
+                    style={{ flex: 1 }}
+                  />
+                  <button type="button" className="btn btn-primary" onClick={handleAddSenderId}>
+                    Ekle
+                  </button>
+                </div>
+                {senderIds.length === 0 ? (
+                  <div className="empty-state" style={{ padding: 20 }}>
+                    <p style={{ color: 'var(--text-secondary)' }}>Havuzda gönderici başlığı yok. Varsayılan 'SMS Panel' kullanılır.</p>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    {senderIds.map((s) => (
+                      <span key={s} className="recipient-tag">
+                        {s}
+                        <button type="button" onClick={() => handleRemoveSenderId(s)}>×</button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {tab === 'simbank' && (
+        <div className="card" style={{ maxWidth: 700 }}>
+          <div className="card-header">
+            <h3 className="card-title">SIM Bank</h3>
+          </div>
+          <p className="form-hint" style={{ marginBottom: 16 }}>
+            Çoklu SIM kartı havuzu. Round-robin rotasyonda en az kullanılan SIM otomatik seçilir. Gönderici başlığı olarak SIM'in telefon numarası kullanılır.
+          </p>
+          {simLoading ? (
+            <div style={{ textAlign: 'center', padding: 40 }}><div className="spinner"></div></div>
+          ) : (
+            <>
+              <div className="form-group">
+                <label className="form-label">SIM Rotasyonu</label>
+                <select
+                  className="form-select"
+                  value={simRotation}
+                  onChange={(e) => handleSimRotationChange(e.target.value)}
+                >
+                  <option value="none">Kapalı (SIM bank kullanılmaz)</option>
+                  <option value="round-robin">Round-Robin (en az kullanılan SIM'i seç)</option>
+                </select>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">Yeni SIM Kartı Ekle</label>
+                <form onSubmit={handleAddSim} style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      className="form-input"
+                      value={simForm.phone}
+                      onChange={(e) => setSimForm({ ...simForm, phone: e.target.value })}
+                      placeholder="SIM telefon numarası"
+                      style={{ flex: 1 }}
+                      required
+                    />
+                    <select
+                      className="form-select"
+                      value={simForm.provider}
+                      onChange={(e) => setSimForm({ ...simForm, provider: e.target.value })}
+                      style={{ width: 160 }}
+                    >
+                      <option value="twilio">Twilio</option>
+                      <option value="vonage">Vonage (Nexmo)</option>
+                      <option value="plivo">Plivo</option>
+                      <option value="msg91">MSG91</option>
+                      <option value="infobip">Infobip</option>
+                      <option value="httpapi">HTTP API (Özel)</option>
+                      <option value="mock">Mock (Test)</option>
+                    </select>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      className="form-input"
+                      value={simForm.operator}
+                      onChange={(e) => setSimForm({ ...simForm, operator: e.target.value })}
+                      placeholder="Operatör (ör: Turkcell)"
+                      style={{ flex: 1 }}
+                    />
+                    <input
+                      className="form-input"
+                      value={simForm.label}
+                      onChange={(e) => setSimForm({ ...simForm, label: e.target.value })}
+                      placeholder="Etiket (opsiyonel)"
+                      style={{ flex: 1 }}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      className="form-input"
+                      value={simForm.api_key}
+                      onChange={(e) => setSimForm({ ...simForm, api_key: e.target.value })}
+                      placeholder={simForm.provider === 'httpapi' ? 'API Key (opsiyonel)' : 'API Key / Account SID'}
+                      style={{ flex: 1 }}
+                    />
+                    <input
+                      className="form-input"
+                      value={simForm.api_secret}
+                      onChange={(e) => setSimForm({ ...simForm, api_secret: e.target.value })}
+                      placeholder="API Secret / Auth Token"
+                      style={{ flex: 1 }}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      className="form-input"
+                      value={simForm.from_number}
+                      onChange={(e) => setSimForm({ ...simForm, from_number: e.target.value })}
+                      placeholder="Gönderici numarası (From)"
+                      style={{ flex: 1 }}
+                    />
+                    {simForm.provider === 'httpapi' && (
+                      <input
+                        className="form-input"
+                        value={simForm.api_url}
+                        onChange={(e) => setSimForm({ ...simForm, api_url: e.target.value })}
+                        placeholder="API URL (ör: https://api.example.com/sms?phone={phone}&message={message})"
+                        style={{ flex: 2 }}
+                      />
+                    )}
+                  </div>
+                  <button type="submit" className="btn btn-primary" style={{ alignSelf: 'flex-start' }}>Ekle</button>
+                </form>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label">SIM Kartları ({simCards.length})</label>
+                {simCards.length === 0 ? (
+                  <div className="empty-state" style={{ padding: 20 }}>
+                    <p style={{ color: 'var(--text-secondary)' }}>Henüz SIM kartı eklenmemiş.</p>
+                  </div>
+                ) : (
+                  <div className="table-wrapper">
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>Telefon</th>
+                          <th>Sağlayıcı</th>
+                          <th>Operatör</th>
+                          <th>Etiket</th>
+                          <th>Gönderim</th>
+                          <th>Son Kullanım</th>
+                          <th>Durum</th>
+                          <th>İşlem</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {simCards.map((sim) => (
+                          <tr key={sim.id}>
+                            <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{sim.phone}</td>
+                            <td><span className="badge badge-accent">{(sim.provider || 'twilio').toUpperCase()}</span></td>
+                            <td>{sim.operator || '-'}</td>
+                            <td>{sim.label || '-'}</td>
+                            <td>{sim.sms_sent}</td>
+                            <td style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                              {sim.last_used_at ? new Date(sim.last_used_at).toLocaleString('tr-TR') : '-'}
+                            </td>
+                            <td>
+                              <span className={`badge ${sim.is_active ? 'badge-success' : 'badge-danger'}`}>
+                                {sim.is_active ? 'Aktif' : 'Pasif'}
+                              </span>
+                            </td>
+                            <td>
+                              <div style={{ display: 'flex', gap: 6 }}>
+                                <button className="btn btn-sm btn-secondary" onClick={() => handleToggleSim(sim)}>
+                                  {sim.is_active ? 'Pasif' : 'Aktif'}
+                                </button>
+                                <button className="btn btn-sm btn-danger" onClick={() => handleRemoveSim(sim.id)}>Sil</button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
       )}
 
       {tab === 'keys' && (

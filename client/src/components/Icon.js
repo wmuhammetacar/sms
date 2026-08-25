@@ -140,6 +140,14 @@ const paths = {
       <path d="M7 3.5h2.5a1 1 0 0 1 1 1l.5 3.4a1 1 0 0 1-.6 1.1L8.6 10a12 12 0 0 0 5.4 5.4l1-1.8a1 1 0 0 1 1.1-.6l3.4.5a1 1 0 0 1 1 1V18a1.5 1.5 0 0 1-1.6 1.5C10 19 5 14 3.5 5.1A1.5 1.5 0 0 1 5 3.5" />
     </>
   ),
+  play: <path d="M5 3l14 9-14 9V3z" />,
+  pause: <path d="M6 4h4v16H6zM14 4h4v16h-4z" />,
+  'x-circle': (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M15 9l-6 6M9 9l6 6" />
+    </>
+  ),
 };
 
 function Icon({ name, size = 18, ...props }) {

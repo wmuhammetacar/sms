@@ -236,6 +236,40 @@ test('processCampaign: karışık sonuçlar -> sayaçlar, iadeler ve otomatik in
   assert.equal(inv.reason, 'otomatik_tespit');
 });
 
+test('cancelCampaign + processCampaign: iptal edilen kampanyada kredi tek kez iade edilir (çift iade regresyonu)', async () => {
+  const u = db.prepareExecute(
+    "INSERT INTO users (username, password, fullname, role, balance) VALUES (?, '-', 'C', 'user', 0)",
+    [`cancel_${Date.now()}_${Math.floor(Math.random() * 100000)}`]
+  );
+  const userId = u.lastInsertRowid;
+  // reserved=10, used=4 -> kalan iade edilecek: 6. Kampanya 'processing' iken iptal senaryosu.
+  const c = db.prepareExecute(
+    "INSERT INTO campaigns (user_id, message, sender_id, total_count, credit_per_message, credits_reserved, credits_used, status) VALUES (?, 'test', 'X', 5, 2, 10, 4, 'processing')",
+    [userId]
+  );
+  const campaignId = c.lastInsertRowid;
+  for (let i = 0; i < 5; i++) {
+    db.prepareExecute('INSERT INTO campaign_recipients (campaign_id, phone, status) VALUES (?, ?, ?)', [campaignId, `9055500009${i}`, i < 2 ? 'sent' : 'pending']);
+  }
+
+  const { cancelCampaign } = require('../src/utils/campaign');
+  const res = cancelCampaign(campaignId, userId);
+  assert.equal(res.ok, true);
+  assert.equal(res.refund, 6);
+
+  // Worker aynı kampanyayı hâlâ işliyor gibi final handler'a ulaşır: ikinci kez iade ETMEMELİ.
+  const campaign = db.prepareGet('SELECT * FROM campaigns WHERE id = ?', [campaignId]);
+  const { processCampaign } = require('../src/utils/sender');
+  await processCampaign(campaign, async () => ({ success: true, provider: 'mock' }));
+
+  const user = db.prepareGet('SELECT balance FROM users WHERE id = ?', [userId]);
+  assert.equal(user.balance, 6); // sadece tek iade (12 değil)
+  const refundTx = db.prepareGet("SELECT COUNT(*) AS c FROM balance_transactions WHERE user_id = ? AND type = 'add'", [userId]);
+  assert.equal(refundTx.c, 1);
+  const camp = db.prepareGet('SELECT status FROM campaigns WHERE id = ?', [campaignId]);
+  assert.equal(camp.status, 'cancelled');
+});
+
 test('tick: iki bekleyen kampanya paralel işlenir (CAMPAIGN_CONCURRENCY)', async () => {
   const u = db.prepareExecute(
     "INSERT INTO users (username, password, fullname, role, balance) VALUES (?, '-', 'T2', 'user', 20)",

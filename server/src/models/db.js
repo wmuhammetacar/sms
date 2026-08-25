@@ -33,6 +33,11 @@ function initDB() {
       balance_alert_threshold REAL DEFAULT NULL,
       is_active INTEGER DEFAULT 1,
       must_change_password INTEGER DEFAULT 0,
+      sender_ids TEXT DEFAULT NULL,
+      sender_rotation TEXT DEFAULT 'none',
+      sim_rotation TEXT DEFAULT 'none',
+      auto_header INTEGER DEFAULT 0,
+      auto_header_lines INTEGER DEFAULT 3,
       token_version INTEGER DEFAULT 0,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -52,6 +57,7 @@ function initDB() {
       credits_used REAL DEFAULT 0,
       status TEXT DEFAULT 'queued' CHECK(status IN ('queued', 'processing', 'completed', 'scheduled', 'failed', 'cancelled', 'paused')),
       vars TEXT DEFAULT NULL,
+      sim_card_id INTEGER DEFAULT NULL,
       scheduled_at DATETIME,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (user_id) REFERENCES users(id)
@@ -286,6 +292,39 @@ function initDB() {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY (user_id) REFERENCES users(id)
     );
+
+    -- SIM bank: çoklu SIM kartı havuzu ve rotasyonu
+    CREATE TABLE IF NOT EXISTS sim_cards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      phone TEXT NOT NULL,
+      operator TEXT,
+      label TEXT,
+      provider TEXT DEFAULT 'twilio',
+      api_key TEXT,
+      api_secret TEXT,
+      from_number TEXT,
+      api_url TEXT,
+      extra TEXT,
+      is_active INTEGER DEFAULT 1,
+      sms_sent INTEGER DEFAULT 0,
+      last_used_at DATETIME,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_sim_cards_user_phone ON sim_cards(user_id, phone);
+    CREATE INDEX IF NOT EXISTS idx_sim_cards_user ON sim_cards(user_id);
+
+    -- Otomatik mesaj başlığı havuzu: samimi/günlük cümleler
+    CREATE TABLE IF NOT EXISTS message_headers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      text TEXT NOT NULL,
+      is_active INTEGER DEFAULT 1,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_message_headers_user ON message_headers(user_id);
   `);
 
   // Eski veritabanlarını mevcut şemaya taşı (taze DB'lerde no-op)

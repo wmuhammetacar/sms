@@ -11,7 +11,7 @@
 
 // Şemada bir değişiklik yaptığında bu sayıyı artır ve aşağıya yeni bir
 // migration fonksiyonu ekle.
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 13;
 
 function columns(db, table) {
   return db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
@@ -335,6 +335,74 @@ function migration_v9(db) {
   }
 }
 
+// v10: Otomatik gönderici başlığı rotasyonu.
+// (1) users tablosuna sender_ids (JSON dizi) ve sender_rotation ('none'/'random')
+function migration_v10(db) {
+  if (!columns(db, 'users').includes('sender_ids')) {
+    db.exec("ALTER TABLE users ADD COLUMN sender_ids TEXT DEFAULT NULL;");
+  }
+  if (!columns(db, 'users').includes('sender_rotation')) {
+    db.exec("ALTER TABLE users ADD COLUMN sender_rotation TEXT DEFAULT 'none';");
+  }
+}
+
+// v11: SIM bank — çoklu SIM kartı havuzu ve rotasyonu + yurt dışı sağlayıcı desteği.
+function migration_v11(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS sim_cards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      phone TEXT NOT NULL,
+      operator TEXT,
+      label TEXT,
+      provider TEXT DEFAULT 'twilio',
+      api_key TEXT,
+      api_secret TEXT,
+      from_number TEXT,
+      api_url TEXT,
+      extra TEXT,
+      is_active INTEGER DEFAULT 1,
+      sms_sent INTEGER DEFAULT 0,
+      last_used_at DATETIME,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_sim_cards_user_phone ON sim_cards(user_id, phone);
+    CREATE INDEX IF NOT EXISTS idx_sim_cards_user ON sim_cards(user_id);
+  `);
+  if (!columns(db, 'users').includes('sim_rotation')) {
+    db.exec("ALTER TABLE users ADD COLUMN sim_rotation TEXT DEFAULT 'none';");
+  }
+}
+
+// v12: Kampanyaya SIM kartı referansı ekle
+function migration_v12(db) {
+  if (!columns(db, 'campaigns').includes('sim_card_id')) {
+    db.exec('ALTER TABLE campaigns ADD COLUMN sim_card_id INTEGER DEFAULT NULL;');
+  }
+}
+
+// v13: Otomatik mesaj başlığı sistemi — rastgele samimi başlık + boşluk + mesaj
+function migration_v13(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS message_headers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      text TEXT NOT NULL,
+      is_active INTEGER DEFAULT 1,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_message_headers_user ON message_headers(user_id);
+  `);
+  if (!columns(db, 'users').includes('auto_header')) {
+    db.exec("ALTER TABLE users ADD COLUMN auto_header INTEGER DEFAULT 0;");
+  }
+  if (!columns(db, 'users').includes('auto_header_lines')) {
+    db.exec("ALTER TABLE users ADD COLUMN auto_header_lines INTEGER DEFAULT 3;");
+  }
+}
+
 const MIGRATIONS = [
   migration_v1, // -> v1
   migration_v2, // -> v2
@@ -345,6 +413,10 @@ const MIGRATIONS = [
   migration_v7, // -> v7
   migration_v8, // -> v8
   migration_v9, // -> v9
+  migration_v10, // -> v10
+  migration_v11, // -> v11
+  migration_v12, // -> v12
+  migration_v13, // -> v13
 ];
 
 function runMigrations(db) {

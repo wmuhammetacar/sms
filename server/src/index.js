@@ -39,6 +39,37 @@ if (!process.env.JWT_SECRET) {
   console.warn('UYARI: JWT_SECRET tanımlı değil, güvensiz varsayılan kullanılıyor. .env dosyasına JWT_SECRET ekleyin.');
 }
 
+// SMS sağlayıcı konfigürasyon doğrulaması: production'da yanlış yapılandırma sessizce
+// "SMS gitmiyor" durumuna yol açmasın. mock => hiç gerçek gönderim yok; seçilen gerçek
+// sağlayıcının kimlik bilgileri eksikse her gönderim başarısız olur. Bu durumları açıkça durdur.
+(function validateSmsProviderConfig() {
+  const order = (process.env.SMS_PROVIDER_ORDER || process.env.SMS_PROVIDER || 'textbelt')
+    .split(',').map((s) => s.trim()).filter(Boolean);
+  const isProd = process.env.NODE_ENV === 'production';
+  const problems = [];
+
+  if (order.length === 0) problems.push('SMS_PROVIDER tanımsız.');
+  if (order.includes('mock')) {
+    problems.push("SMS_PROVIDER='mock' — gerçek SMS GÖNDERİLMEZ (yalnız test). Gerçek gönderim için 'netgsm', 'twilio' veya 'textbelt' kullanın.");
+  }
+  if (order.includes('netgsm') && (!process.env.NETGSM_USERNAME || !process.env.NETGSM_PASSWORD)) {
+    problems.push('SMS_PROVIDER netgsm seçili ama NETGSM_USERNAME/NETGSM_PASSWORD eksik — tüm gönderimler başarısız olur.');
+  }
+  if (order.includes('twilio') && (!process.env.TWILIO_ACCOUNT_SID || !process.env.TWILIO_AUTH_TOKEN || !process.env.TWILIO_FROM_NUMBER)) {
+    problems.push('SMS_PROVIDER twilio seçili ama TWILIO_ACCOUNT_SID/TWILIO_AUTH_TOKEN/TWILIO_FROM_NUMBER eksik — tüm gönderimler başarısız olur.');
+  }
+  if (order.includes('textbelt') && (!process.env.TEXTBELT_API_KEY || process.env.TEXTBELT_API_KEY === 'textbelt')) {
+    problems.push("Textbelt varsayılan anahtar ('textbelt') günde yalnız 1 ücretsiz SMS gönderir — üretim için gerçek TEXTBELT_API_KEY gerekir.");
+  }
+
+  if (problems.length === 0) return;
+  if (isProd) {
+    console.error('SMS sağlayıcı yapılandırma hatası (production):\n - ' + problems.join('\n - '));
+    process.exit(1);
+  }
+  console.warn('UYARI (SMS sağlayıcı yapılandırması):\n - ' + problems.join('\n - '));
+})();
+
 app.disable('x-powered-by');
 app.set('trust proxy', 1); // ters proxy (nginx) arkasında doğru IP için rate-limit'e gerekir
 
@@ -239,5 +270,16 @@ function shutdown(signal) {
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
+
+// Yakalanmayan promise reddi: süreci öldürmek yerine logla (worker'daki bir hata tüm
+// sunucuyu düşürmemeli). Kritik hatalar zaten ilgili try/catch'lerde ele alınıyor.
+process.on('unhandledRejection', (reason) => {
+  log.error('Yakalanmayan promise reddi', { reason: reason instanceof Error ? reason.stack : String(reason) });
+});
+// Yakalanmayan istisna: durum tutarsız olabilir; logla ve graceful shutdown dene.
+process.on('uncaughtException', (err) => {
+  log.error('Yakalanmayan istisna', { error: err.stack || err.message });
+  shutdown('uncaughtException');
+});
 
 module.exports = app;

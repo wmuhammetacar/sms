@@ -157,6 +157,43 @@ function creditPerSms(userId) {
   );
 }
 
+// Gönderici başlığı rotasyonu: senderId belirtilmemişse kullanıcının sender_ids
+// havuzundan rastgele seçer. Havuz boşsa veya rotasyon kapalıysa varsayılan 'SMS Panel'.
+// SIM bank aktifse SIM kartı telefonunu sender_id olarak kullanır.
+// Dönüş: { senderId, simCard } — simCard seçili SIM kartı bilgisi (yoksa null).
+function resolveSenderId(userId, senderId) {
+  if (senderId) return { senderId, simCard: null };
+
+  // SIM bank rotasyonu: round-robin modunda aktif SIM kartından telefon numarasını kullan
+  const user = prepareGet('SELECT sender_ids, sender_rotation, sim_rotation FROM users WHERE id = ?', [userId]);
+  if (user && user.sim_rotation === 'round-robin') {
+    // En az kullanılan SIM'i seç
+    const leastUsed = prepareGet(
+      'SELECT * FROM sim_cards WHERE user_id = ? AND is_active = 1 ORDER BY sms_sent ASC, id ASC LIMIT 1',
+      [userId]
+    );
+    if (leastUsed) return { senderId: leastUsed.phone, simCard: leastUsed };
+  }
+
+  if (user && user.sender_rotation === 'random' && user.sender_ids) {
+    let pool;
+    try { pool = JSON.parse(user.sender_ids); } catch (e) { return { senderId: 'SMS Panel', simCard: null }; }
+    if (Array.isArray(pool) && pool.length > 0) {
+      return { senderId: pool[Math.floor(Math.random() * pool.length)], simCard: null };
+    }
+  }
+  return { senderId: 'SMS Panel', simCard: null };
+}
+
+// SIM bank kullanım sayacını artırır
+function incrementSimUsage(userId, simCardId) {
+  if (!simCardId) return;
+  prepareExecute(
+    "UPDATE sim_cards SET sms_sent = sms_sent + 1, last_used_at = CURRENT_TIMESTAMP WHERE id = ?",
+    [simCardId]
+  );
+}
+
 function apiKeyQuotaDay() {
   return new Date().toISOString().slice(0, 10);
 }
@@ -185,7 +222,7 @@ function apiKeyQuotaRelease(apiKeyId, credits, day) {
 // Kredi rezervasyonu + kampanya + alıcı kayıtları. Alıcılar RECIPIENT_INSERT_CHUNK'lık parçalar
 // halinde yazılır. Dönüş {kind, ...} şeklindedir. scheduledAtRaw VEYA saat kısıtı nedeniyle
 // otomatik zamanlama uygulanır (effectiveSchedule'e bakın).
-function createCampaign(userId, list, { message, senderId, title, scheduledAtRaw, idemKey, apiKeyId }) {
+function createCampaign(userId, list, { message, senderId, title, scheduledAtRaw, idemKey, apiKeyId, vars }) {
   const optOutRows = prepareAll('SELECT phone FROM opt_outs WHERE user_id = ?', [userId]);
   const optOutSet = new Set(optOutRows.map((r) => normalizePhone(r.phone)));
   const invalidRows = prepareAll('SELECT phone FROM invalid_numbers WHERE user_id = ?', [userId]);
@@ -203,8 +240,28 @@ function createCampaign(userId, list, { message, senderId, title, scheduledAtRaw
     return { kind: 'all-filtered', blocked: blocked.length, invalidSkipped: invalidSkipped.length };
   }
 
+  // Gönderici başlığı rotasyonu: senderId belirtilmemişse havuzdan otomatik seçim
+  const { senderId: resolvedSenderId, simCard } = resolveSenderId(userId, senderId);
+
+  // SIM bank sayacını artır
+  incrementSimUsage(userId, simCard?.id);
+
+  // Otomatik mesaj başlığı: enabled ise rastgele başlık + boşluk + mesaj
+  const user = prepareGet('SELECT auto_header, auto_header_lines FROM users WHERE id = ?', [userId]);
+  let finalMessage = message;
+  let appliedHeader = null;
+  if (user && user.auto_header === 1) {
+    const headers = prepareAll('SELECT text FROM message_headers WHERE user_id = ? AND is_active = 1', [userId]);
+    if (headers.length > 0) {
+      const randomHeader = headers[Math.floor(Math.random() * headers.length)];
+      const emptyLines = '\n'.repeat(user.auto_header_lines || 3);
+      finalMessage = `${randomHeader.text}${emptyLines}${message}`;
+      appliedHeader = randomHeader.text;
+    }
+  }
+
   const smsPerCredit = creditPerSms(userId);
-  const segments = Math.max(1, smsMeta(message).segments);
+  const segments = Math.max(1, smsMeta(finalMessage).segments);
   const creditPerMessage = segments * smsPerCredit;
   const maxCredits = filtered.length * creditPerMessage;
 
@@ -240,10 +297,10 @@ function createCampaign(userId, list, { message, senderId, title, scheduledAtRaw
       }
       const camp = prepareExecute(
         `INSERT INTO campaigns
-           (user_id, title, message, sender_id, total_count, credit_per_message, credits_reserved, status, scheduled_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [userId, title || null, message, senderId || 'SMS Panel', filtered.length, creditPerMessage, maxCredits,
-          schedule.scheduled ? 'scheduled' : 'queued', scheduledAt]
+           (user_id, title, message, sender_id, total_count, credit_per_message, credits_reserved, status, scheduled_at, vars, sim_card_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [userId, title || null, finalMessage, resolvedSenderId, filtered.length, creditPerMessage, maxCredits,
+          schedule.scheduled ? 'scheduled' : 'queued', scheduledAt, vars ? JSON.stringify(vars) : null, simCard?.id || null]
       );
       const id = camp.lastInsertRowid;
       if (idemKey) {
@@ -303,6 +360,7 @@ function createCampaign(userId, list, { message, senderId, title, scheduledAtRaw
     remainingBalance: prepareGet('SELECT balance FROM users WHERE id = ?', [userId])?.balance || 0,
     scheduled: schedule.scheduled,
     scheduleNote: schedule.note,
+    appliedHeader: appliedHeader,
   };
 }
 
@@ -323,7 +381,9 @@ function cancelCampaign(campaignId, userId) {
 
   const refund = Math.max(0, camp.credits_reserved - camp.credits_used);
   transaction(() => {
-    prepareExecute("UPDATE campaigns SET status = 'cancelled' WHERE id = ?", [campaignId]);
+    // credits_used = credits_reserved yaparak iadeyi tek seferlik (idempotent) kılıyoruz:
+    // kampanya 'processing' iken iptal edilirse worker'ın final iade hesabı 0 verir, çift iade olmaz.
+    prepareExecute("UPDATE campaigns SET status = 'cancelled', credits_used = credits_reserved WHERE id = ?", [campaignId]);
     if (refund > 0) {
       prepareExecute('UPDATE users SET balance = balance + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [refund, camp.user_id]);
       prepareExecute(
@@ -395,6 +455,7 @@ function sendCampaignResponse(res, out) {
     remainingBalance: out.remainingBalance,
     scheduled: out.scheduled,
     scheduleNote: out.scheduleNote || null,
+    appliedHeader: out.appliedHeader || null,
   });
 }
 
@@ -404,5 +465,6 @@ module.exports = {
   normalizeRecipients, idempotencyRepeat, validateSendFields, createCampaign, sendCampaignResponse,
   effectiveSchedule, RESTRICT_BUSINESS_HOURS, SEND_START_HOUR, SEND_END_HOUR, allowedHour, localMinutes,
   apiKeyQuotaCap, apiKeyQuotaDay, apiKeyQuotaUsed, apiKeyQuotaIncrement, apiKeyQuotaRelease, creditPerSms,
+  resolveSenderId, incrementSimUsage,
   cancelCampaign, pauseCampaign, resumeCampaign,
 };
