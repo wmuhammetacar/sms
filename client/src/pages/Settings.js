@@ -352,6 +352,18 @@ function Settings() {
     }
   };
 
+  const handleRotateKey = async (key) => {
+    if (!window.confirm(`"${key.name}" anahtarını döndürmek/yenilemek istediğinize emin misiniz? Eski anahtar geçiş süresi (grace period) dolduğunda devre dışı kalacaktır.`)) return;
+    try {
+      const res = await API.post(`/integrations/keys/${key.id}/rotate`);
+      toast.success('Anahtar yenilendi');
+      setNewKey(res.data);
+      loadKeys();
+    } catch (err) {
+      toast.error(err.response?.data?.error || 'Rotasyon başarısız');
+    }
+  };
+
   if (loading && tab !== 'keys') return <div className="loading-screen"><div className="spinner"></div></div>;
 
   return (
@@ -793,7 +805,10 @@ function Settings() {
                       </td>
                       <td>
                         {k.is_active && (
-                          <button className="btn btn-sm btn-danger" onClick={() => handleRevokeKey(k)}>İptal Et</button>
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            <button className="btn btn-sm btn-secondary" onClick={() => handleRotateKey(k)}>Döndür</button>
+                            <button className="btn btn-sm btn-danger" onClick={() => handleRevokeKey(k)}>İptal Et</button>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -1024,7 +1039,7 @@ function Settings() {
               readOnly
               onFocus={(e) => e.target.select()}
             />
-            {newKey.hmacEnabled && (
+            {(newKey.hmacEnabled || newKey.hmacSecret) ? (
               <>
                 <label className="form-label" style={{ marginTop: 12 }}>HMAC Gizli Anahtarı</label>
                 <input
@@ -1038,7 +1053,7 @@ function Settings() {
                   {"İstek imzalamak için imza: HMAC-SHA256(secret, timestamp+method+path+rawBody birleşimi) hex. Gerekli başlıklar: X-Timestamp (Unix sn) ve X-Signature."}
                 </div>
               </>
-            )}
+            ) : null}
             <div className="modal-actions">
               <button type="button" className="btn btn-secondary" onClick={() => setNewKey(null)}>Kapat</button>
             </div>

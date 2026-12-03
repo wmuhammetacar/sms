@@ -132,6 +132,7 @@ router.post('/send/segment', asyncHandler(async (req, res) => {
       scheduledAtRaw: req.body.scheduledAt,
       idemKey,
       apiKeyId: req.apiKeyId,
+      vars: req.body.vars && typeof req.body.vars === 'object' ? req.body.vars : null,
     });
   } catch (err) {
     if (err.message === 'Yetersiz bakiye') {
@@ -177,6 +178,7 @@ router.post('/send', asyncHandler(async (req, res) => {
       scheduledAtRaw: req.body.scheduledAt,
       idemKey,
       apiKeyId: req.apiKeyId,
+      vars: req.body.vars && typeof req.body.vars === 'object' ? req.body.vars : null,
     });
   } catch (err) {
     if (err.message === 'Yetersiz bakiye') {
@@ -238,6 +240,7 @@ router.post('/send/group', asyncHandler(async (req, res) => {
       scheduledAtRaw: req.body.scheduledAt,
       idemKey,
       apiKeyId: req.apiKeyId,
+      vars: req.body.vars && typeof req.body.vars === 'object' ? req.body.vars : null,
     });
   } catch (err) {
     if (err.message === 'Yetersiz bakiye') {

@@ -20,6 +20,7 @@ function SendSMS() {
   const [mode, setMode] = useState('manual');
   const [group, setGroup] = useState('');
   const [groupCounts, setGroupCounts] = useState([]);
+  const [varsText, setVarsText] = useState('');
 
   useEffect(() => {
     API.get('/sms/contacts/select').then((r) => setContacts(r.data)).catch(() => {});
@@ -64,6 +65,16 @@ function SendSMS() {
     setResult(null);
     try {
       const scheduledAt = scheduleAt ? new Date(scheduleAt).toISOString() : undefined;
+      let vars = undefined;
+      if (varsText.trim()) {
+        try {
+          vars = JSON.parse(varsText);
+        } catch (e) {
+          toast.error('Dinamik Değişkenler geçerli bir JSON olmalıdır.');
+          setSending(false);
+          return;
+        }
+      }
       const res = mode === 'group'
         ? await API.post('/sms/send/group', {
             group: group || undefined,
@@ -71,6 +82,7 @@ function SendSMS() {
             title: title || undefined,
             senderId: senderId || undefined,
             scheduledAt,
+            vars,
           })
         : await API.post('/sms/send', {
             recipients,
@@ -78,6 +90,7 @@ function SendSMS() {
             title: title || undefined,
             senderId: senderId || undefined,
             scheduledAt,
+            vars,
           });
       setResult(res.data);
       setUser((u) => ({ ...u, balance: res.data.remainingBalance }));
@@ -201,6 +214,20 @@ function SendSMS() {
                   Alıcının rehberdeki adıyla otomatik doldurulur
                 </span>
               </div>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label">Dinamik Değişkenler (JSON - opsiyonel)</label>
+              <textarea
+                className="form-textarea"
+                value={varsText}
+                onChange={(e) => setVarsText(e.target.value)}
+                placeholder='örn: {"bonus_kodu": "FREESPIN100"}'
+                rows={2}
+              />
+              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                Buraya girdiğiniz anahtarları mesajınızda {'{anahtar}'} şeklinde kullanabilirsiniz.
+              </span>
             </div>
 
             {templates.length > 0 && (
